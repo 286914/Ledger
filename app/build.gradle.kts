@@ -12,7 +12,7 @@ android {
         minSdk = 24                // API 24+ 用 java.time，靠 desugaring 兜底
         targetSdk = 35
         versionCode = 1
-        versionName = "0.0.1"
+        versionName = "0.0.1-rc1"
         // 只保留主流真机 ABI（体积优化）
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         // 只打包中文/英文资源，剔除其余语言（体积优化）
