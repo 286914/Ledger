@@ -1,0 +1,612 @@
+package com.example.ledger.ui
+
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.*
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.*
+import androidx.navigation.compose.*
+import com.example.ledger.ui.theme.LedgerTheme
+import java.text.SimpleDateFormat
+import java.util.*
+
+class MainActivity : ComponentActivity() {
+    private val vm: AppViewModel by lazy {
+        androidx.lifecycle.ViewModelProvider(this)[AppViewModel::class.java]
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        handleShareIntent(intent)
+        handleReminderIntent(intent)
+        requestNotificationPermissionIfNeeded()
+        // 修复：开关保留为开、但服务因进程被杀/强停丢失时，打开 App 自动恢复 MCP 服务。
+        // 否则 UI 显示"已开启"却无服务监听，AI 客户端（如超级小爱）连不上只能瞎答。
+        resumeMcpServiceIfEnabled()
+        setContent { LedgerApp(vm) }
+    }
+
+    /** MCP 开关为开但服务未运行时，自动拉起，保证开关状态与实际运行一致。 */
+    private fun resumeMcpServiceIfEnabled() {
+        try {
+            val cfg = com.example.ledger.mcp.McpConfigStore(this).load()
+            if (cfg.enabled && !com.example.ledger.mcp.McpRuntime.running.value) {
+                com.example.ledger.mcp.McpForegroundService.start(this)
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("MainActivity", "resume MCP service failed: ${e.message}")
+        }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        handleShareIntent(intent)
+        handleReminderIntent(intent)
+    }
+
+    /** 从到期提醒通知点进来时，把物品 id 交给 ViewModel 触发跳详情 */
+    private fun handleReminderIntent(intent: android.content.Intent?) {
+        val itemId = intent?.getLongExtra("open_item_id", 0L) ?: 0L
+        if (itemId > 0) vm.requestOpenItem(itemId)
+    }
+
+    /** Android 13+ 需要运行时申请通知权限，否则到期提醒不显示 */
+    private fun requestNotificationPermissionIfNeeded() {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 2001)
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // 退出/切后台前自动同步：账单与记物各按自己的开关执行（关闭或次数用尽时内部静默跳过）
+        vm.syncOnExit()
+    }
+
+    /** 接收系统/其他应用分享进来的图片（如相册截图 -> 分享到记账本） */
+    private fun handleShareIntent(intent: android.content.Intent?) {
+        if (intent?.action != android.content.Intent.ACTION_SEND) return
+        if (!intent.type?.startsWith("image/")!!) return
+        val uri = @Suppress("DEPRECATION")
+        intent.getParcelableExtra<android.net.Uri>(android.content.Intent.EXTRA_STREAM)
+            ?: return
+        // 授予临时读权限，确保 contentResolver 能读取
+        runCatching {
+            contentResolver.takePersistableUriPermission(
+                uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        }
+        vm.submitExternalImage(uri)
+        Toast.makeText(this, "已收到图片，正在识别…", Toast.LENGTH_SHORT).show()
+    }
+}
+
+@Composable
+fun LedgerApp(vm: AppViewModel = viewModel()) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val prefs = remember {
+        context.getSharedPreferences("ledger_prefs", android.content.Context.MODE_PRIVATE)
+    }
+    val nav = rememberNavController()
+    var themeMode by remember { mutableIntStateOf(prefs.getInt("theme_mode", 0)) }
+    fun setTheme(v: Int) {
+        themeMode = v
+        prefs.edit().putInt("theme_mode", v).apply()
+    }
+    var showAddSheet by remember { mutableStateOf(false) }
+    // 明细页多选时隐藏外层悬浮"+"按钮，避免它压住底部多选功能区
+    var homeSelecting by remember { mutableStateOf(false) }
+    // 记物页多选时同样隐藏外层 FAB 与底部导航栏，避免误点
+    var itemSelecting by remember { mutableStateOf(false) }
+    val externalImage by vm.externalImageUri.collectAsState()
+    LaunchedEffect(externalImage) {
+        val current = nav.currentDestination?.route
+        if (externalImage != null && current != "scanReceipt") {
+            nav.navigate("scanReceipt")
+        }
+    }
+    // 到期提醒通知点击：跳到物品详情，并消费这次请求
+    val openItemId by vm.openItemRequest.collectAsState()
+    LaunchedEffect(openItemId) {
+        if (openItemId > 0) {
+            nav.navigate("itemDetail/$openItemId")
+            vm.consumeOpenItem()
+        }
+    }
+    val route = currentRoute(nav)
+    // 主菜单页（含设置）显示底部栏；二级功能页与记账页隐藏
+    val mainRoutes = setOf("home", "calendar", "items", "stats", "settings")
+    // 明细页多选时隐藏底部导航栏，让多选操作区独占底部（参考图样式）
+    val showBottomBar = route in mainRoutes && !(route == "home" && homeSelecting) && !(route == "items" && itemSelecting)
+    val showFab = route in setOf("home", "calendar", "stats", "items") && !(route == "home" && homeSelecting) && !(route == "items" && itemSelecting)
+    val itemFabRoutes = route == "items"
+    LedgerTheme(themeMode) {
+        Scaffold(
+            // 只让外层消费底部导航栏 insets；状态栏交由各页面 TopAppBar 处理，
+            // 避免双层 Scaffold 各消费一次状态栏高度导致顶部出现大片空白（Android 15 edge-to-edge）
+            contentWindowInsets = WindowInsets.navigationBars,
+            bottomBar = {
+                if (showBottomBar) {
+                    // 悬浮白色圆角胶囊导航（参考图样式），底部 inset 已由 Scaffold 消费
+                    Surface(
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                        shape = RoundedCornerShape(28.dp),
+                        color = Color.White,
+                        shadowElevation = 8.dp,
+                        tonalElevation = 0.dp
+                    ) {
+                        BottomBar(nav)
+                    }
+                }
+            },
+            floatingActionButton = {
+                if (showFab) {
+                    FloatingActionButton(
+                        onClick = {
+                            if (itemFabRoutes) nav.navigate("itemEdit/0")
+                            else showAddSheet = true
+                        },
+                        shape = CircleShape
+                    ) {
+                        Icon(Icons.Filled.Add, if (itemFabRoutes) "添加物品" else "记一笔")
+                    }
+                }
+            }
+        ) { pad ->
+            NavHost(nav, startDestination = "home", Modifier.padding(pad)) {
+                composable("home") {
+                    HomeScreen(vm, nav, onSelectModeChange = { homeSelecting = it })
+                }
+                composable("search") { SearchScreen(vm, nav) }
+                composable("calendar") { CalendarScreen(vm, nav) }
+                composable("items") { ItemListScreen(vm, nav, onSelectModeChange = { itemSelecting = it }) }
+                composable(
+                    "itemEdit/{id}?fromRecord={fromRecord}",
+                    arguments = listOf(
+                        navArgument("id") { type = NavType.StringType },
+                        navArgument("fromRecord") { type = NavType.LongType; defaultValue = 0L }
+                    )
+                ) { back ->
+                    ItemEditScreen(
+                        vm, nav,
+                        back.arguments?.getString("id")?.toLongOrNull() ?: 0L,
+                        back.arguments?.getLong("fromRecord") ?: 0L
+                    )
+                }
+                composable("itemDetail/{id}") { back ->
+                    ItemDetailScreen(vm, nav, back.arguments?.getString("id")?.toLongOrNull() ?: 0L)
+                }
+                composable("itemCategories") { ItemCategoryScreen(vm, nav) }
+                composable("itemStats") { ItemStatsScreen(vm, nav) }
+                composable("stats") { StatsScreen(vm, nav) }
+                composable(
+                    "statDetail/{from}/{to}/{type}/{categoryId}/{bookIds}",
+                    arguments = listOf(
+                        navArgument("from") { type = NavType.StringType },
+                        navArgument("to") { type = NavType.StringType },
+                        navArgument("type") { type = NavType.StringType },
+                        navArgument("categoryId") { type = NavType.StringType },
+                        navArgument("bookIds") { type = NavType.StringType; nullable = true; defaultValue = "-1" }
+                    )
+                ) { back ->
+                    val a = back.arguments!!
+                    StatDetailScreen(
+                        vm, nav,
+                        a.getString("from")!!.toLong(),
+                        a.getString("to")!!.toLong(),
+                        a.getString("type")!!.toInt(),
+                        a.getString("categoryId")!!.toLong(),
+                        a.getString("bookIds") ?: "-1"
+                    )
+                }
+                composable("settings") { SettingsScreen(vm, nav, themeMode) { setTheme(it) } }
+                composable("categories") { CategoryScreen(vm, nav) }
+                composable("attachmentManage") { AttachmentManageScreen(vm, nav) }
+                composable("bookManage") { BookManageScreen(vm, nav) }
+                composable("backup") { BackupScreen(vm, nav) }
+                composable("importExport") { ImportExportScreen(vm, nav) }
+                composable("exportBills") { ExportBillsScreen(vm, nav) }
+                composable("importBills") { ImportBillsScreen(vm, nav) }
+                composable("importManage") { ImportManageScreen(vm, nav) }
+                composable("cloudSync") { CloudSyncScreen(vm, nav) }
+                composable("webDavConfig") { WebDavConfigScreen(vm, nav) }
+                composable("aiSettings") { AISettingsScreen(vm, nav, 0) }
+                composable("aiSettings/{tab}") { back ->
+                    AISettingsScreen(vm, nav, back.arguments?.getString("tab")?.toIntOrNull() ?: 0)
+                }
+                composable("mcpSettings") { McpSettingsScreen(vm, nav) }
+                composable("scanReceipt") { ScanReceiptScreen(vm, nav) }
+                composable("textScan") { TextScanScreen(vm, nav) }
+                composable("record/{id}") { back ->
+                    RecordScreen(vm, nav, back.arguments?.getString("id")?.toLongOrNull() ?: 0L)
+                }
+                composable("recordDetail/{id}") { back ->
+                    RecordDetailScreen(vm, nav, back.arguments?.getString("id")?.toLongOrNull() ?: 0L)
+                }
+                composable(
+                    "categorySelect/{type}/{selectedId}",
+                    arguments = listOf(
+                        navArgument("type") { type = NavType.IntType },
+                        navArgument("selectedId") { type = NavType.LongType }
+                    )
+                ) { back ->
+                    val cats by vm.categories.collectAsState()
+                    CategorySelectScreen(
+                        cats = cats,
+                        type = back.arguments?.getInt("type") ?: 0,
+                        selectedId = back.arguments?.getLong("selectedId") ?: 0L,
+                        onPick = { t, id -> vm.submitCatPick(t, id); nav.popBackStack() },
+                        onDismiss = { nav.popBackStack() },
+                        onEdit = { nav.navigate("categories") }
+                    )
+                }
+            }
+
+            if (showAddSheet) {
+                AddBillSheet(
+                    onDismiss = { showAddSheet = false },
+                    onManual = { showAddSheet = false; nav.navigate("record/0") },
+                    onScan = { showAddSheet = false; nav.navigate("scanReceipt") },
+                    onText = { showAddSheet = false; nav.navigate("textScan") }
+                )
+            }
+        }
+    }
+}
+
+/** 统一记账入口：点 + 后弹出的记账方式选择面板 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AddBillSheet(
+    onDismiss: () -> Unit,
+    onManual: () -> Unit,
+    onScan: () -> Unit,
+    onText: () -> Unit
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
+            Text("记一笔", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(8.dp))
+            AddBillOption(
+                icon = Icons.Filled.Edit,
+                title = "手动记账",
+                desc = "自己填写金额、分类和备注",
+                onClick = onManual
+            )
+            AddBillOption(
+                icon = Icons.Filled.DocumentScanner,
+                title = "识图记账",
+                desc = "拍小票或支付截图自动识别",
+                onClick = onScan
+            )
+            AddBillOption(
+                icon = Icons.Filled.AutoAwesome,
+                title = "文本识别记账",
+                desc = "粘贴账单文字自动识别",
+                onClick = onText
+            )
+        }
+    }
+}
+
+@Composable
+private fun AddBillOption(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, desc: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+            Surface(Modifier.size(44.dp), shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
+                Box(Modifier.fillMaxSize(), Alignment.Center) {
+                    Icon(icon, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                }
+            }
+        }
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Icon(Icons.Filled.ChevronRight, null, tint = MaterialTheme.colorScheme.outline)
+    }
+}
+
+@Composable
+private fun currentRoute(nav: NavHostController): String? =
+    nav.currentBackStackEntryAsState().value?.destination?.route
+
+@Composable
+private fun BottomBar(nav: NavHostController) {
+    val route = currentRoute(nav)
+    // 底部 Tab 用单实例 + 回到起点并保存状态，避免来回切换时反复压栈重建页面
+    fun switchTab(target: String) {
+        if (route == target) return
+        nav.navigate(target) {
+            launchSingleTop = true
+            restoreState = true
+            popUpTo("home") { saveState = true }
+        }
+    }
+    // 自己绘制 Tab：Material3 NavigationBarItem 的 indicator 会撑满整个 item 宽度，
+    // 最外侧两个 Tab 的椭圆两端伸进胶囊圆角被裁掉。这里把药丸限制为 item 宽度的
+    // 82%，两侧各留 9% 边距，配合外层 Surface 的水平内边距，让药丸边缘始终落在
+    // 胶囊圆角区域之外，任何屏宽下选中椭圆都完整显示。
+    val tabs = listOf(
+        Triple("home", Icons.AutoMirrored.Filled.List, "明细"),
+        Triple("calendar", Icons.Filled.CalendarMonth, "日历"),
+        Triple("items", Icons.Filled.Inventory2, "记物"),
+        Triple("stats", Icons.Filled.PieChart, "统计"),
+        Triple("settings", Icons.Filled.Settings, "设置")
+    )
+    Row(
+        Modifier.fillMaxWidth().height(68.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        tabs.forEach { (target, icon, label) ->
+            val selected = route == target
+            Column(
+                Modifier.weight(1f).height(68.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { switchTab(target) }
+                    .padding(horizontal = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Box(
+                    Modifier.fillMaxWidth(0.82f).height(32.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(
+                            if (selected) MaterialTheme.colorScheme.secondaryContainer
+                            else Color.Transparent
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        icon, null, Modifier.size(22.dp),
+                        tint = if (selected) MaterialTheme.colorScheme.onSecondaryContainer
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    label, style = MaterialTheme.typography.labelSmall,
+                    color = if (selected) MaterialTheme.colorScheme.onSurface
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Composable
+fun HomeScreen(
+    vm: AppViewModel,
+    nav: NavHostController,
+    onSelectModeChange: (Boolean) -> Unit = {}
+) {
+    val recs by vm.records.collectAsState()
+    val catMap by vm.categoryMap.collectAsState()
+    val stats by vm.currentMonthStats.collectAsState()
+    val currentBook by vm.currentBook.collectAsState()
+    val books by vm.books.collectAsState()
+    var bookMenu by remember { mutableStateOf(false) }
+    val fmt = remember { SimpleDateFormat("yyyy年MM月dd日", Locale.CHINA) }
+    val dayZone = remember { java.time.ZoneId.systemDefault() }
+
+    var selectMode by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf(emptySet<Long>()) }
+
+    // 把多选状态同步给外层以隐藏悬浮"+"按钮；离开页面时兜底清除，避免状态残留
+    LaunchedEffect(selectMode) { onSelectModeChange(selectMode) }
+    DisposableEffect(Unit) {
+        onDispose { onSelectModeChange(false) }
+    }
+
+    val groups = remember(recs) {
+        // 同一天的账单只格式化一次日期标签，避免 N 笔账单重复 SimpleDateFormat.format
+        val labelCache = HashMap<Long, String>()
+        recs.groupBy { rec ->
+            val epochDay = java.time.Instant.ofEpochMilli(rec.timestamp).atZone(dayZone).toLocalDate().toEpochDay()
+            labelCache.getOrPut(epochDay) { fmt.format(Date(rec.timestamp)) }
+        }.toList()
+    }
+
+    fun exitSelect() {
+        selectMode = false
+        selected = emptySet()
+    }
+    fun enterSelect(id: Long) {
+        selectMode = true
+        selected = setOf(id)
+    }
+    fun toggleSelect(id: Long) {
+        selected = if (id in selected) selected - id else selected + id
+    }
+
+    // 多选状态下按系统返回键先退出多选，而不是直接退出应用
+    BackHandler(enabled = selectMode) { exitSelect() }
+
+    Scaffold(topBar = {
+        if (selectMode) {
+            TopAppBar(
+                title = { Text("已选 ${selected.size} 项") },
+                navigationIcon = {
+                    IconButton(onClick = { exitSelect() }) {
+                        Icon(Icons.Filled.Close, "退出多选")
+                    }
+                }
+            )
+        } else {
+            TopAppBar(
+                title = {
+                    Box {
+                        TextButton(onClick = { bookMenu = true }) {
+                            Text("${currentBook?.icon ?: "📒"} ${currentBook?.name ?: "账单明细"}")
+                            Icon(Icons.Filled.ArrowDropDown, null, Modifier.size(18.dp))
+                        }
+                        DropdownMenu(expanded = bookMenu, onDismissRequest = { bookMenu = false }) {
+                            books.forEach { b ->
+                                DropdownMenuItem(
+                                    text = { Text("${b.icon} ${b.name}" + if (b.id == currentBook?.id) "  ✓" else "") },
+                                    onClick = { vm.setCurrentBook(b.id); bookMenu = false }
+                                )
+                            }
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("＋ 管理账本") },
+                                leadingIcon = { Icon(Icons.Filled.Settings, null) },
+                                onClick = { bookMenu = false; nav.navigate("bookManage") }
+                            )
+                        }
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { nav.navigate("search") }) {
+                        Icon(Icons.Filled.Search, "搜索账单")
+                    }
+                    IconButton(onClick = { selectMode = true; selected = emptySet() }) {
+                        Icon(Icons.Filled.Checklist, "多选")
+                    }
+                }
+            )
+        }
+    }, bottomBar = {
+        if (selectMode) {
+            MultiSelectHost(
+                vm = vm,
+                selected = selected,
+                allCount = recs.size,
+                onSelectAll = {
+                    val all = recs.map { it.id }.toSet()
+                    selected = if (selected.size >= all.size) emptySet() else all
+                },
+                onFinish = { exitSelect() }
+            )
+        }
+    }) { pad ->
+        LazyColumn(Modifier.padding(pad)) {
+            if (!selectMode) {
+                item {
+                    // 白色圆角卡片承载本月汇总，紧凑单行
+                    WhiteCard(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("本月支出", style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.outline)
+                                Text(money(stats.expense), fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.error, fontSize = 16.sp)
+                            }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("本月收入", style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.outline)
+                                Text(money(stats.income), fontWeight = FontWeight.Bold,
+                                    color = billIncomeGreen, fontSize = 16.sp)
+                            }
+                        }
+                        HorizontalDivider(
+                            Modifier.padding(horizontal = 16.dp),
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outline.copy(0.1f)
+                        )
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Text("结余 ${money(stats.income - stats.expense)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.outline)
+                        }
+                    }
+                }
+            }
+            groups.forEach { (date, items) ->
+                item(key = "date-$date") {
+                    Text(
+                        date,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.outline,
+                        modifier = Modifier.padding(horizontal = 18.dp).padding(top = 8.dp, bottom = 2.dp)
+                    )
+                }
+                item(key = "group-$date") {
+                    WhiteCard(Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) {
+                        items.forEachIndexed { i, rec ->
+                            val cat = catMap[rec.categoryId]
+                            val label = if (cat != null && cat.parentId != 0L) {
+                                val parent = catMap[cat.parentId]
+                                if (parent != null) "${parent.name}·${cat.name}" else cat.name
+                            } else null
+                            CompactBillRow(
+                                rec = rec,
+                                cat = cat,
+                                label = label,
+                                selected = selected.contains(rec.id),
+                                selectMode = selectMode,
+                                onSelect = { toggleSelect(rec.id) },
+                                onClick = { nav.navigate("recordDetail/${rec.id}") },
+                                onLongClick = { enterSelect(rec.id) }
+                            )
+                            if (i < items.lastIndex) {
+                                HorizontalDivider(
+                                    Modifier.padding(start = 52.dp, end = 12.dp),
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outline.copy(0.1f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            if (recs.isEmpty() && !selectMode) {
+                item {
+                    Text("还没有账单，点右下角记一笔 💰",
+                        modifier = Modifier.fillMaxWidth().padding(32.dp),
+                        textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.outline)
+                }
+            }
+            item { Spacer(Modifier.height(12.dp)) }
+        }
+    }
+}
+
+fun money(v: Double): String = "¥%,.2f".format(Locale.CHINA, v)
+
+// 颜色字符串解析在图表绘制/列表项中高频调用，缓存避免重复的字符串解析与对象分配
+private val colorCache = java.util.concurrent.ConcurrentHashMap<String, Color>()
+fun parseColor(hex: String): Color = colorCache.getOrPut(hex) {
+    runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(Color.Gray)
+}

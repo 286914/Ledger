@@ -1,0 +1,1266 @@
+package com.example.ledger.ui
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.ledger.data.*
+import com.example.ledger.reminder.ItemReminder
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.ZoneId
+
+data class CategoryStat(val category: Category, val amount: Double, val ratio: Float)
+data class MonthStats(
+    val income: Double, val expense: Double,
+    val expenseStats: List<CategoryStat>, val incomeStats: List<CategoryStat>
+)
+
+data class ImportResult(
+    val categories: Int,
+    val records: Int,
+    val catErrors: Int,
+    val recErrors: Int,
+    val skippedRecords: Int = 0,
+    val attachments: Int = 0,
+    val itemCategories: Int = 0,
+    val items: Int = 0
+)
+
+/** 导入范围：账单 / 记物 / 全部（兼容旧的全量备份） */
+enum class ImportScope { BILLS, ITEMS, ALL }
+
+/** 附件管理：一张图片文件及其引用状态 */
+data class AttachmentFileInfo(
+    val path: String,
+    val name: String,
+    val size: Long,
+    val referenced: Boolean,        // 是否被数据库记录引用
+    val ownerLabel: String = ""     // 引用方描述（物品名 / 账单金额）
+)
+
+/** 导入批次展示模型：账单数量与金额实时从 records 计算，删除单笔后不会显示过期数字。 */
+data class ImportBatchInfo(
+    val batch: ImportBatch,
+    val count: Int,
+    val expense: Double,
+    val income: Double
+)
+
+enum class StatPeriod { MONTH, YEAR, CUSTOM }
+
+/** [from, to) 左闭右开的时间区间，to 本身不包含 */
+data class TimeRange(val from: Long, val to: Long)
+
+/** 某一天的收支汇总，用于日历格子标记 */
+data class DaySummary(val expense: Double, val income: Double, val count: Int)
+
+/**
+ * 把一组账单按分类聚合成收支统计。明细页与统计页共用。
+ * @param rollUpToParent true=二级分类归并到一级分类统计；false=按实际账单分类（含二级）统计
+ */
+fun buildStats(recs: List<RecordEntity>, cats: List<Category>, rollUpToParent: Boolean = false): MonthStats {
+    // 一次构建 id->分类 索引，替代对每个账单/分组做 O(n) 的 cats.find
+    val catMap = cats.associateBy { it.id }
+    val expense = recs.filter { it.type == 0 }.sumOf { it.amount }
+    val income = recs.filter { it.type == 1 }.sumOf { it.amount }
+    fun keyOf(id: Long): Long {
+        if (!rollUpToParent) return id
+        val c = catMap[id]
+        return if (c != null && c.parentId != 0L) c.parentId else id
+    }
+    fun build(type: Int, total: Double) = recs.filter { it.type == type }
+        .groupBy { keyOf(it.categoryId) }
+        .mapNotNull { (id, items) ->
+            catMap[id]?.let { c ->
+                val sum = items.sumOf { it.amount }
+                CategoryStat(c, sum, if (total > 0) (sum / total).toFloat() else 0f)
+            }
+        }.sortedByDescending { it.amount }
+    return MonthStats(income, expense, build(0, expense), build(1, income))
+}
+
+class AppViewModel(app: Application) : AndroidViewModel(app) {
+    private val dao = LedgerDatabase.get(app).dao()
+    // 核心共享流（账单/分类/统计/日历）用 Eagerly 常驻：本 App 是单 ViewModel（Activity 级），
+    // 导航切换不会销毁它。若用 WhileSubscribed，切页时订阅者短暂清零会取消 Room 查询，
+    // 返回时重新查库 + 重算所有 combine/groupBy，正是"切换卡顿、明细加载慢"的根因。
+    private val eager = SharingStarted.Eagerly
+    // 页面级、按 id 查询的流（附件）仍按需订阅即可，避免每条账单都常驻一个查询
+    private val sub = SharingStarted.WhileSubscribed(1000)
+    private val zone = ZoneId.systemDefault()
+    private val webDavStore = WebDavConfigStore(app)
+    private val visionStore = VisionConfigStore(app)
+    private val textVisionStore = TextVisionConfigStore(app)
+    private val sharedPromptStore = SharedPromptStore(app)
+    private val customProviderStore = CustomProviderStore(app)
+    private val appPrefs = AppPrefs(app)
+
+    // ---------- 全屏分类选择页回传（type + 分类id）----------
+    data class CatPick(val type: Int, val catId: Long)
+    private val _catPick = MutableSharedFlow<CatPick>(extraBufferCapacity = 1)
+    val catPick: SharedFlow<CatPick> = _catPick.asSharedFlow()
+    fun submitCatPick(type: Int, catId: Long) { _catPick.tryEmit(CatPick(type, catId)) }
+
+    // ---------- 全局开关 ----------
+    private val _autoSaveScanAttachment = MutableStateFlow(appPrefs.autoSaveScanAttachment())
+    val autoSaveScanAttachment: StateFlow<Boolean> = _autoSaveScanAttachment.asStateFlow()
+
+    fun setAutoSaveScanAttachment(v: Boolean) {
+        appPrefs.setAutoSaveScanAttachment(v)
+        _autoSaveScanAttachment.value = v
+    }
+
+    private val _includeAttachmentsInBackup = MutableStateFlow(appPrefs.includeAttachmentsInBackup())
+    val includeAttachmentsInBackup: StateFlow<Boolean> = _includeAttachmentsInBackup.asStateFlow()
+
+    fun setIncludeAttachmentsInBackup(v: Boolean) {
+        appPrefs.setIncludeAttachmentsInBackup(v)
+        _includeAttachmentsInBackup.value = v
+    }
+
+    private val _statRollUpToParent = MutableStateFlow(appPrefs.statRollUpToParent())
+    val statRollUpToParent: StateFlow<Boolean> = _statRollUpToParent.asStateFlow()
+
+    fun setStatRollUpToParent(v: Boolean) {
+        appPrefs.setStatRollUpToParent(v)
+        _statRollUpToParent.value = v
+    }
+
+    // ---------- 自动同步开关（账单/记物各有：改动自动同步 + 退出前自动同步） ----------
+    private val _autoSyncBillsOnChange = MutableStateFlow(appPrefs.autoSyncBillsOnChange())
+    val autoSyncBillsOnChange: StateFlow<Boolean> = _autoSyncBillsOnChange.asStateFlow()
+    fun setAutoSyncBillsOnChange(v: Boolean) {
+        appPrefs.setAutoSyncBillsOnChange(v); _autoSyncBillsOnChange.value = v
+    }
+
+    private val _autoSyncBillsOnExit = MutableStateFlow(appPrefs.autoSyncBillsOnExit())
+    val autoSyncBillsOnExit: StateFlow<Boolean> = _autoSyncBillsOnExit.asStateFlow()
+    fun setAutoSyncBillsOnExit(v: Boolean) {
+        appPrefs.setAutoSyncBillsOnExit(v); _autoSyncBillsOnExit.value = v
+    }
+
+    private val _autoSyncItemsOnChange = MutableStateFlow(appPrefs.autoSyncItemsOnChange())
+    val autoSyncItemsOnChange: StateFlow<Boolean> = _autoSyncItemsOnChange.asStateFlow()
+    fun setAutoSyncItemsOnChange(v: Boolean) {
+        appPrefs.setAutoSyncItemsOnChange(v); _autoSyncItemsOnChange.value = v
+    }
+
+    private val _autoSyncItemsOnExit = MutableStateFlow(appPrefs.autoSyncItemsOnExit())
+    val autoSyncItemsOnExit: StateFlow<Boolean> = _autoSyncItemsOnExit.asStateFlow()
+    fun setAutoSyncItemsOnExit(v: Boolean) {
+        appPrefs.setAutoSyncItemsOnExit(v); _autoSyncItemsOnExit.value = v
+    }
+
+    private val _dailySyncLimit = MutableStateFlow(appPrefs.dailySyncLimit())
+    val dailySyncLimit: StateFlow<Int> = _dailySyncLimit.asStateFlow()
+    fun setDailySyncLimit(v: Int) {
+        appPrefs.setDailySyncLimit(v); _dailySyncLimit.value = v
+    }
+
+    private val _todaySyncCount = MutableStateFlow(appPrefs.todaySyncCount())
+    val todaySyncCount: StateFlow<Int> = _todaySyncCount.asStateFlow()
+
+    // 物品临期阈值（天）：到期日剩余 ≤ 该值视为临期
+    private val _expirySoonDays = MutableStateFlow(appPrefs.expirySoonDays())
+    val expirySoonDays: StateFlow<Int> = _expirySoonDays.asStateFlow()
+    fun setExpirySoonDays(v: Int) {
+        appPrefs.setExpirySoonDays(v); _expirySoonDays.value = v
+    }
+
+    // 到期提醒通知点击后要打开的物品 id（消费一次后清零）
+    private val _openItemRequest = MutableStateFlow(0L)
+    val openItemRequest: StateFlow<Long> = _openItemRequest.asStateFlow()
+    fun requestOpenItem(id: Long) { _openItemRequest.value = id }
+    fun consumeOpenItem() { _openItemRequest.value = 0L }
+
+    // ---------- AI 通用：共享提示词 + 自定义服务商（识图/文本识别共用） ----------
+    private val _sharedPrompt = MutableStateFlow(sharedPromptStore.load())
+    val sharedPrompt: StateFlow<String> = _sharedPrompt.asStateFlow()
+
+    fun saveSharedPrompt(text: String) {
+        sharedPromptStore.save(text)
+        _sharedPrompt.value = text.trim()
+    }
+
+    private val _customProviders = MutableStateFlow(customProviderStore.load())
+    val customProviders: StateFlow<List<AiProvider>> = _customProviders.asStateFlow()
+
+    fun saveCustomProviders(list: List<AiProvider>) {
+        customProviderStore.save(list)
+        _customProviders.value = list
+    }
+
+    // ---------- 识图记账 ----------
+    private val _visionConfig = MutableStateFlow(visionStore.load())
+    val visionConfig: StateFlow<VisionConfig> = _visionConfig.asStateFlow()
+
+    fun saveVisionConfig(c: VisionConfig) {
+        visionStore.save(c)
+        _visionConfig.value = c
+    }
+
+    // ---------- 文本识别记账（独立配置） ----------
+    private val _textVisionConfig = MutableStateFlow(textVisionStore.load())
+    val textVisionConfig: StateFlow<TextVisionConfig> = _textVisionConfig.asStateFlow()
+
+    fun saveTextVisionConfig(c: TextVisionConfig) {
+        textVisionStore.save(c)
+        _textVisionConfig.value = c
+    }
+
+    /** 识别图片为账单草稿（IO 线程），追加全局共享提示词 */
+    suspend fun recognizeImage(bitmap: android.graphics.Bitmap) =
+        VisionClient.recognize(_visionConfig.value, bitmap, _sharedPrompt.value, categories.value)
+
+    /** 识别账单描述文字为账单草稿（IO 线程），追加全局共享提示词 */
+    suspend fun recognizeText(text: String) =
+        VisionClient.recognizeText(_textVisionConfig.value, text, _sharedPrompt.value, categories.value)
+
+    // ---------- WebDAV 云端备份 ----------
+    private val _webDavConfig = MutableStateFlow(webDavStore.load())
+    val webDavConfig: StateFlow<WebDavConfig> = _webDavConfig.asStateFlow()
+
+    fun saveWebDavConfig(c: WebDavConfig) {
+        webDavStore.save(c)
+        _webDavConfig.value = c
+    }
+
+    suspend fun testWebDav(c: WebDavConfig) = WebDavClient.test(c)
+    suspend fun listCloudBackups(c: WebDavConfig) = WebDavClient.listBackups(c)
+
+    /** 上传数据到云端指定文件名。scope 决定上传账单还是记物，互不包含。 */
+    suspend fun uploadToCloud(
+        c: WebDavConfig,
+        fileName: String,
+        includeAttachments: Boolean = false,
+        scope: ImportScope = ImportScope.ALL
+    ) = WebDavClient.upload(
+        c, fileName,
+        when (scope) {
+            ImportScope.BILLS -> exportBillsCsv(includeAttachments)
+            ImportScope.ITEMS -> exportItemsCsv(includeAttachments)
+            ImportScope.ALL -> exportCsv(includeAttachments)
+        }
+    )
+
+    /** 下载云端备份文本（校验文件头后交给 UI 复用导入流程） */
+    suspend fun downloadFromCloud(c: WebDavConfig, fileName: String) =
+        WebDavClient.download(c, fileName)
+
+    // ---------- 自动同步执行 ----------
+    /** 自动同步固定文件名（每次覆盖同一份，不产生大量历史文件） */
+    private fun autoFileName(scope: ImportScope) =
+        if (scope == ImportScope.BILLS) "ledger-bills-auto.csv" else "ledger-items-auto.csv"
+
+    /** 今日是否还能自动同步：limit<=0 表示无限制；返回 null 表示受次数限制已用完 */
+    private fun autoSyncAllowed(): Boolean {
+        val limit = _dailySyncLimit.value
+        if (limit <= 0) return true
+        val used = appPrefs.todaySyncCount()
+        if (_todaySyncCount.value != used) _todaySyncCount.value = used
+        return used < limit
+    }
+
+    /**
+     * 执行一次自动同步（成功才计入每日次数）。
+     * @param silent 失败时是否静默（自动同步统一静默，仅成功结果回传给 UI 提示）
+     * @return true=本次确实上传成功
+     */
+    suspend fun performAutoSync(scope: ImportScope): Boolean = withContext(Dispatchers.IO) {
+        if (!autoSyncAllowed()) return@withContext false
+        val cfg = _webDavConfig.value
+        if (cfg.url.isBlank() || cfg.username.isBlank() || cfg.password.isBlank())
+            return@withContext false
+        val ok = runCatching {
+            uploadToCloud(cfg, autoFileName(scope), _includeAttachmentsInBackup.value, scope)
+        }.isSuccess
+        if (ok) {
+            appPrefs.recordAutoSync()
+            _todaySyncCount.value = appPrefs.todaySyncCount()
+        }
+        ok
+    }
+
+    /** 退出前自动同步（由 Activity.onStop 调用）：账单与记物各按自己的开关执行，关闭或未配置则静默跳过 */
+    fun syncOnExit() {
+        if (_autoSyncBillsOnExit.value) viewModelScope.launch { performAutoSync(ImportScope.BILLS) }
+        if (_autoSyncItemsOnExit.value) viewModelScope.launch { performAutoSync(ImportScope.ITEMS) }
+    }
+
+    /** 刷新今日同步次数（进入云同步页时调用，确保跨天后显示归零） */
+    fun refreshTodaySyncCount() {
+        val n = appPrefs.todaySyncCount()
+        if (_todaySyncCount.value != n) _todaySyncCount.value = n
+    }
+
+    val categories: StateFlow<List<Category>> = dao.categories().stateIn(viewModelScope, eager, emptyList())
+    val allRecords: StateFlow<List<RecordEntity>> = dao.records().stateIn(viewModelScope, eager, emptyList())
+
+    // ---------- 记物：物品与物品分类 ----------
+    val itemCategories: StateFlow<List<ItemCategory>> = dao.itemCategories().stateIn(viewModelScope, eager, emptyList())
+    val allItems: StateFlow<List<ItemEntity>> = dao.items().stateIn(viewModelScope, eager, emptyList())
+
+    /** 物品分类 id -> 分类 的索引 */
+    val itemCategoryMap: StateFlow<Map<Long, ItemCategory>> = itemCategories.map { list ->
+        list.associateBy { it.id }
+    }.stateIn(viewModelScope, eager, emptyMap())
+
+    fun addItemCategory(name: String, parentId: Long, onDone: ((Long) -> Unit)? = null) =
+        viewModelScope.launch {
+            val maxOrder = itemCategories.value.filter { it.parentId == parentId }
+                .maxOfOrNull { it.sortOrder } ?: -1
+            val preset = (DEFAULT_ITEM_CATEGORIES).firstOrNull { it.name == name.trim() }
+            val id = dao.addItemCategory(
+                ItemCategory(0, name.trim(), preset?.colorHex ?: "#78909C",
+                    preset?.icon ?: "📦", false, maxOrder + 1, parentId)
+            )
+            withContext(Dispatchers.Main) { onDone?.invoke(id) }
+        }
+
+    fun updateItemCategory(c: ItemCategory) = viewModelScope.launch { dao.updateItemCategory(c) }
+
+    /** 删除物品分类：自身或子分类下还有物品则拒绝；否则连同子分类一起删 */
+    fun deleteItemCategory(c: ItemCategory, onResult: ((Boolean) -> Unit)? = null) = viewModelScope.launch {
+        val children = dao.itemChildrenOf(c.id)
+        val blocked = dao.countItemsInCategory(c.id) > 0 ||
+            children.any { dao.countItemsInCategory(it.id) > 0 }
+        if (blocked) {
+            withContext(Dispatchers.Main) { onResult?.invoke(false) }
+            return@launch
+        }
+        if (children.isNotEmpty()) dao.deleteItemCategories(children)
+        dao.deleteItemCategory(c)
+        withContext(Dispatchers.Main) { onResult?.invoke(true) }
+    }
+
+    /** 新增/编辑物品。图片路径为 app 内部文件路径（空=无图）。 */
+    fun saveItem(item: ItemEntity, onDone: (() -> Unit)? = null) = viewModelScope.launch {
+        if (item.id == 0L) dao.addItem(item) else dao.updateItem(item)
+        withContext(Dispatchers.Main) { onDone?.invoke() }
+    }
+
+    /**
+     * 从账单详情「记录物品」进入时保存：写入物品后与账单双向关联
+     * （物品 recordId = 账单 id，账单 itemId = 物品 id）。
+     * 若账单原本关联了别的物品，先解除旧物品上的引用，避免悬空 id。
+     */
+    fun saveItemForRecord(item: ItemEntity, recordId: Long, onDone: (() -> Unit)? = null) =
+        viewModelScope.launch {
+            val itemId = if (item.id == 0L) dao.addItem(item.copy(recordId = recordId))
+                         else { dao.updateItem(item.copy(recordId = recordId)); item.id }
+            if (recordId != 0L) {
+                dao.recordById(recordId)?.let { r ->
+                    if (r.itemId != 0L && r.itemId != itemId) {
+                        dao.itemById(r.itemId)?.let { old -> dao.updateItem(old.copy(recordId = 0)) }
+                    }
+                    dao.updateRecord(r.copy(itemId = itemId))
+                }
+            }
+            withContext(Dispatchers.Main) { onDone?.invoke() }
+        }
+
+    fun deleteItem(item: ItemEntity, onDone: (() -> Unit)? = null) = viewModelScope.launch {
+        // 解除关联账单上的物品引用
+        if (item.recordId != 0L) dao.recordById(item.recordId)?.let { dao.updateRecord(it.copy(itemId = 0)) }
+        if (item.imagePath.isNotBlank()) runCatching { File(item.imagePath).delete() }
+        dao.deleteItem(item)
+        withContext(Dispatchers.Main) { onDone?.invoke() }
+    }
+
+    /** 批量删除物品（含图片文件） */
+    fun deleteItems(list: List<ItemEntity>, onDone: (() -> Unit)? = null) = viewModelScope.launch {
+        list.forEach {
+            if (it.recordId != 0L) dao.recordById(it.recordId)?.let { r -> dao.updateRecord(r.copy(itemId = 0)) }
+        }
+        list.forEach { if (it.imagePath.isNotBlank()) runCatching { File(it.imagePath).delete() } }
+        dao.deleteItems(list)
+        withContext(Dispatchers.Main) { onDone?.invoke() }
+    }
+
+    /** 批量把物品改到某分类 */
+    suspend fun batchEditItemCategory(ids: Set<Long>, categoryId: Long): Int = withContext(Dispatchers.IO) {
+        if (ids.isEmpty()) return@withContext 0
+        val updated = allItems.value.filter { it.id in ids }.map { it.copy(categoryId = categoryId) }
+        if (updated.isNotEmpty()) dao.updateItems(updated)
+        updated.size
+    }
+
+    /** 把图片 Uri 存到 app 内部 items 目录，返回路径；失败 null */
+    suspend fun saveItemImage(uri: android.net.Uri): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val dir = File(getApplication<Application>().filesDir, "items").apply { mkdirs() }
+            val file = File(dir, "item-${System.currentTimeMillis()}-${(Math.random() * 100000).toInt()}.jpg")
+            getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
+                val bitmap = BitmapFactory.decodeStream(input) ?: return@withContext null
+                FileOutputStream(file).use { out -> bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out) }
+                bitmap.recycle()
+            } ?: return@withContext null
+            file.absolutePath
+        }.getOrNull()
+    }
+
+    // ---------- 导入账单管理 ----------
+    /** 每次导入生成一个批次；数量/金额由当前账单实时统计，删除单笔后自动更新。 */
+    val importBatches: StateFlow<List<ImportBatchInfo>> = combine(
+        dao.importBatches(), allRecords
+    ) { batches, recs ->
+        batches.map { b ->
+            val items = recs.filter { it.importBatchId == b.id }
+            ImportBatchInfo(
+                batch = b,
+                count = items.size,
+                expense = items.filter { it.type == 0 }.sumOf { it.amount },
+                income = items.filter { it.type == 1 }.sumOf { it.amount }
+            )
+        }
+    }.stateIn(viewModelScope, eager, emptyList())
+
+    /** 删除一个导入批次及其全部账单（含附件文件）；分类保留，避免误删仍在使用分类。 */
+    fun deleteImportBatch(batch: ImportBatch) = viewModelScope.launch {
+        val items = dao.recordsInBatch(batch.id)
+        items.forEach { runCatching { dao.deleteAttachmentsFor(it.id) } }
+        dao.deleteRecords(items)
+        dao.deleteBatch(batch)
+    }
+
+    /** 清空全部导入批次及其账单；不动手动/识图账单。 */
+    fun clearImportBatches() = viewModelScope.launch {
+        val batches = dao.allBatchesOnce()
+        batches.forEach { b ->
+            dao.recordsInBatch(b.id).forEach { runCatching { dao.deleteAttachmentsFor(it.id) } }
+        }
+        dao.clearRecordsByBatch()
+        dao.clearBatches()
+    }
+
+    /**
+     * 分类 id -> 分类 的索引。列表项里用 map 查找替代 [categories] 的 O(n) 线性扫描，
+     * 账单多时滚动明细是主要卡顿源。分类变动时只重建一次。
+     */
+    val categoryMap: StateFlow<Map<Long, Category>> = categories.map { list ->
+        list.associateBy { it.id }
+    }.stateIn(viewModelScope, eager, emptyMap())
+
+    // ---------- 账本 ----------
+    private val bookPrefs = app.getSharedPreferences("ledger_books_prefs", Application.MODE_PRIVATE)
+    val books: StateFlow<List<LedgerBook>> = dao.books().stateIn(viewModelScope, eager, emptyList())
+
+    private val _currentBookId = MutableStateFlow(
+        bookPrefs.getLong("current_book_id", DEFAULT_BOOK_ID)
+    )
+    val currentBookId: StateFlow<Long> = _currentBookId.asStateFlow()
+
+    val currentBook: StateFlow<LedgerBook?> = combine(books, currentBookId) { list, id ->
+        list.firstOrNull { it.id == id } ?: list.firstOrNull()
+    }.stateIn(viewModelScope, eager, null)
+
+    /** 当前账本下的账单（明细/统计/日历共用） */
+    val records: StateFlow<List<RecordEntity>> = combine(allRecords, currentBookId) { list, bookId ->
+        list.filter { it.bookId == bookId }
+    }.stateIn(viewModelScope, eager, emptyList())
+
+    /** 当前账本下的物品（记物页共用） */
+    val items: StateFlow<List<ItemEntity>> = combine(allItems, currentBookId) { list, bookId ->
+        list.filter { it.bookId == bookId }
+    }.stateIn(viewModelScope, eager, emptyList())
+
+    fun setCurrentBook(id: Long) {
+        _currentBookId.value = id
+        bookPrefs.edit().putLong("current_book_id", id).apply()
+    }
+
+    fun addBook(b: LedgerBook, onDone: ((Long) -> Unit)? = null) = viewModelScope.launch {
+        val id = dao.addBook(b)
+        withContext(Dispatchers.Main) { onDone?.invoke(id) }
+    }
+
+    fun updateBook(b: LedgerBook) = viewModelScope.launch { dao.updateBook(b) }
+
+    /** 删除账本：把该账本的账单与物品迁回日常账本后再删，避免数据丢失 */
+    fun deleteBook(b: LedgerBook, onDone: (() -> Unit)? = null) = viewModelScope.launch {
+        if (b.builtIn || b.id == DEFAULT_BOOK_ID) return@launch
+        val affected = allRecords.value.filter { it.bookId == b.id }
+        val moved = affected.map { it.copy(bookId = DEFAULT_BOOK_ID) }
+        if (moved.isNotEmpty()) dao.insertRecords(moved)
+        val affectedItems = allItems.value.filter { it.bookId == b.id }
+        val movedItems = affectedItems.map { it.copy(bookId = DEFAULT_BOOK_ID) }
+        if (movedItems.isNotEmpty()) dao.updateItems(movedItems)
+        dao.deleteBook(b)
+        if (_currentBookId.value == b.id) setCurrentBook(DEFAULT_BOOK_ID)
+        withContext(Dispatchers.Main) { onDone?.invoke() }
+    }
+
+    // ---------- 明细页：按月 ----------
+    private val _month = MutableStateFlow(YearMonth.now())
+    val month: StateFlow<YearMonth> = _month.asStateFlow()
+
+    /** 系统当前自然月的收支汇总，专供明细页顶部展示；与翻月/统计页状态解耦 */
+    val currentMonthStats: StateFlow<MonthStats> = combine(records, categories) { list, cats ->
+        val ym = YearMonth.now()
+        val start = ym.atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val end = ym.plusMonths(1).atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        buildStats(list.filter { it.timestamp >= start && it.timestamp < end }, cats)
+    }.stateIn(viewModelScope, eager, MonthStats(0.0, 0.0, emptyList(), emptyList()))
+
+    fun prevMonth() { _month.value = _month.value.minusMonths(1) }
+    fun nextMonth() { _month.value = _month.value.plusMonths(1) }
+    fun setMonth(ym: YearMonth) { _month.value = ym }
+
+    // ---------- 统计页：月 / 年 / 自定义 ----------
+    private val _statPeriod = MutableStateFlow(StatPeriod.MONTH)
+    val statPeriod: StateFlow<StatPeriod> = _statPeriod.asStateFlow()
+
+    private val _statYear = MutableStateFlow(LocalDate.now().year)
+    val statYear: StateFlow<Int> = _statYear.asStateFlow()
+
+    private val today = LocalDate.now()
+    private val initialFrom = today.withDayOfMonth(1).atStartOfDay(zone).toInstant().toEpochMilli()
+    private val initialTo = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+    private val _customRange = MutableStateFlow(TimeRange(initialFrom, initialTo))
+    val customRange: StateFlow<TimeRange> = _customRange.asStateFlow()
+
+    fun setStatPeriod(p: StatPeriod) { _statPeriod.value = p }
+    fun setStatYear(year: Int) { _statYear.value = year }
+    fun prevStatYear() { _statYear.value -= 1 }
+    fun nextStatYear() { _statYear.value += 1 }
+
+    /** 入参为 DateRangePicker 返回的 UTC 当日 00:00 毫秒，换算成本地时区的 [起始日 00:00, 结束日+1 00:00) */
+    fun setCustomRange(fromDayMillis: Long, toDayMillis: Long) {
+        val utc = java.time.ZoneOffset.UTC
+        val fromDay = java.time.Instant.ofEpochMilli(fromDayMillis).atZone(utc).toLocalDate()
+        val toDay = java.time.Instant.ofEpochMilli(toDayMillis).atZone(utc).toLocalDate()
+        val lo = minOf(fromDay.toEpochDay(), toDay.toEpochDay())
+        val hi = maxOf(fromDay.toEpochDay(), toDay.toEpochDay())
+        _customRange.value = TimeRange(
+            LocalDate.ofEpochDay(lo).atStartOfDay(zone).toInstant().toEpochMilli(),
+            LocalDate.ofEpochDay(hi + 1).atStartOfDay(zone).toInstant().toEpochMilli()
+        )
+    }
+
+    /** 根据当前周期算出统计区间 */
+    val statRange: StateFlow<TimeRange> = combine(
+        statPeriod, month, statYear, customRange
+    ) { period, ym, year, custom ->
+        when (period) {
+            StatPeriod.MONTH -> TimeRange(
+                ym.atDay(1).atStartOfDay(zone).toInstant().toEpochMilli(),
+                ym.plusMonths(1).atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
+            )
+            StatPeriod.YEAR -> TimeRange(
+                LocalDate.of(year, 1, 1).atStartOfDay(zone).toInstant().toEpochMilli(),
+                LocalDate.of(year + 1, 1, 1).atStartOfDay(zone).toInstant().toEpochMilli()
+            )
+            StatPeriod.CUSTOM -> custom
+        }
+    }.stateIn(viewModelScope, eager, TimeRange(initialFrom, initialTo))
+
+    // ---------- 统计页：账本多选（空集 = 全部账本） ----------
+    private val _statBookIds = MutableStateFlow<Set<Long>>(emptySet())
+    val statBookIds: StateFlow<Set<Long>> = _statBookIds.asStateFlow()
+
+    /** 设为统计纳入的账本集合；传空集表示统计全部账本 */
+    fun setStatBookIds(ids: Set<Long>) { _statBookIds.value = ids }
+    /** 切换某个账本的纳入状态；空集语义是"全部"，此时点击某账本等于只看它 */
+    fun toggleStatBook(id: Long) {
+        val cur = _statBookIds.value
+        _statBookIds.value = if (id in cur) cur - id else cur + id
+    }
+    /** 统计全部账本 */
+    fun clearStatBooks() { _statBookIds.value = emptySet() }
+
+    /** 纳入统计的账单：按账本集合（空=全部）+ 时间区间过滤，不依赖明细页的单一当前账本 */
+    val statRecords: StateFlow<List<RecordEntity>> = combine(
+        allRecords, statRange, statBookIds
+    ) { list, r, bookIds ->
+        list.filter { rec ->
+            (bookIds.isEmpty() || rec.bookId in bookIds) &&
+                rec.timestamp >= r.from && rec.timestamp < r.to
+        }
+    }.stateIn(viewModelScope, eager, emptyList())
+
+    val statStats: StateFlow<MonthStats> = combine(
+        statRecords, categories, statRollUpToParent
+    ) { recs, cats, rollUp ->
+        buildStats(recs, cats, rollUp)
+    }.stateIn(viewModelScope, eager, MonthStats(0.0, 0.0, emptyList(), emptyList()))
+
+    // ---------- 日历页 ----------
+    private val _calendarMonth = MutableStateFlow(YearMonth.now())
+    val calendarMonth: StateFlow<YearMonth> = _calendarMonth.asStateFlow()
+
+    fun prevCalendarMonth() { _calendarMonth.value = _calendarMonth.value.minusMonths(1) }
+    fun nextCalendarMonth() { _calendarMonth.value = _calendarMonth.value.plusMonths(1) }
+    fun setCalendarMonth(ym: YearMonth) { _calendarMonth.value = ym }
+
+    /** 当前日历月的每一天 -> 收支汇总（只有存在账单的日期才有条目） */
+    val calendarDaySummaries: StateFlow<Map<LocalDate, DaySummary>> =
+        combine(records, calendarMonth) { list, ym ->
+            val start = ym.atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
+            val end = ym.plusMonths(1).atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
+            list.filter { it.timestamp >= start && it.timestamp < end }
+                .groupBy { java.time.Instant.ofEpochMilli(it.timestamp).atZone(zone).toLocalDate() }
+                .mapValues { (_, items) ->
+                    DaySummary(
+                        expense = items.filter { it.type == 0 }.sumOf { it.amount },
+                        income = items.filter { it.type == 1 }.sumOf { it.amount },
+                        count = items.size
+                    )
+                }
+        }.stateIn(viewModelScope, eager, emptyMap())
+
+    // ---------- 账单操作 ----------
+    /**
+     * 添加账单。默认记入当前账本、手动方式。
+     * @param imageUri 可选：把图片复制为附件并保存（识图/分享场景）。
+     */
+    fun addRecord(
+        type: Int, categoryId: Long, amount: Double, note: String, timestamp: Long,
+        bookId: Long = _currentBookId.value,
+        source: Int = RecordSource.MANUAL,
+        imageUri: android.net.Uri? = null
+    ) = viewModelScope.launch {
+        val id = dao.addRecord(RecordEntity(0, amount, type, categoryId, note, timestamp, bookId, source))
+        if (imageUri != null) {
+            val path = saveImageToAttachments(imageUri)
+            if (path != null) dao.addAttachment(Attachment(0, id, path))
+        }
+    }
+
+    /**
+     * 添加账单并可同时创建关联物品（账单↔物品双向关联）。
+     * itemName 非空时：创建物品（购买价=账单金额、购买日期=账单时间、账本一致），
+     * 并把 recordId 写回物品、itemId 写回账单。
+     */
+    fun addRecordWithItem(
+        type: Int, categoryId: Long, amount: Double, note: String, timestamp: Long,
+        bookId: Long, source: Int, imageUri: android.net.Uri?,
+        itemName: String, itemCategoryId: Long,
+        onDone: (() -> Unit)? = null
+    ) = viewModelScope.launch {
+        val recordId = dao.addRecord(RecordEntity(0, amount, type, categoryId, note, timestamp, bookId, source))
+        if (imageUri != null) {
+            val path = saveImageToAttachments(imageUri)
+            if (path != null) dao.addAttachment(Attachment(0, recordId, path))
+        }
+        if (itemName.isNotBlank()) {
+            val itemId = dao.addItem(
+                ItemEntity(
+                    name = itemName.trim(), categoryId = itemCategoryId,
+                    price = amount, purchaseDate = timestamp, note = note.trim(),
+                    bookId = bookId, recordId = recordId
+                )
+            )
+            dao.updateRecord(RecordEntity(
+                id = recordId, amount = amount, type = type, categoryId = categoryId,
+                note = note.trim(), timestamp = timestamp, bookId = bookId, source = source,
+                importBatchId = 0, itemId = itemId
+            ))
+        }
+        withContext(Dispatchers.Main) { onDone?.invoke() }
+    }
+
+    /** 把某物品关联到账单（双向）。传 0 表示解除关联。 */
+    fun linkItemToRecord(itemId: Long, recordId: Long, onDone: (() -> Unit)? = null) =
+        viewModelScope.launch {
+            val item = dao.itemById(itemId)
+            val record = dao.recordById(recordId)
+            if (item != null) dao.updateItem(item.copy(recordId = recordId))
+            if (record != null) dao.updateRecord(record.copy(itemId = itemId))
+            withContext(Dispatchers.Main) { onDone?.invoke() }
+        }
+
+    fun updateRecord(r: RecordEntity) = viewModelScope.launch { dao.updateRecord(r) }
+
+    fun deleteRecord(r: RecordEntity) = viewModelScope.launch {
+        // 解除关联物品上的账单引用，避免出现指向已删账单的悬空 id
+        if (r.itemId != 0L) dao.itemById(r.itemId)?.let { dao.updateItem(it.copy(recordId = 0)) }
+        dao.deleteAttachmentsFor(r.id)
+        dao.deleteRecord(r)
+    }
+
+    fun deleteRecords(list: List<RecordEntity>) = viewModelScope.launch {
+        list.forEach {
+            if (it.itemId != 0L) dao.itemById(it.itemId)?.let { item -> dao.updateItem(item.copy(recordId = 0)) }
+        }
+        list.forEach { dao.deleteAttachmentsFor(it.id) }
+        dao.deleteRecords(list)
+    }
+
+    /** 按 id 集合取账单（批量操作/统计明细用） */
+    suspend fun recordsByIds(ids: Set<Long>): List<RecordEntity> = withContext(Dispatchers.IO) {
+        if (ids.isEmpty()) emptyList() else allRecords.value.filter { it.id in ids }
+    }
+
+    /** 对一组账单按指定字段批量修改，返回实际修改的条数 */
+    suspend fun batchEdit(
+        ids: Set<Long>,
+        amount: Double? = null,
+        categoryId: Long? = null,
+        note: String? = null,
+        timestamp: Long? = null,
+        bookId: Long? = null,
+        type: Int? = null
+    ): Int = withContext(Dispatchers.IO) {
+        if (ids.isEmpty()) return@withContext 0
+        val targets = allRecords.value.filter { it.id in ids }
+        val updated = targets.map { r ->
+            r.copy(
+                amount = amount ?: r.amount,
+                categoryId = categoryId ?: r.categoryId,
+                note = note ?: r.note,
+                timestamp = timestamp ?: r.timestamp,
+                bookId = bookId ?: r.bookId,
+                type = type ?: r.type
+            )
+        }
+        if (updated.isNotEmpty()) dao.updateRecords(updated)
+        updated.size
+    }
+
+    /** 导出指定账单集合为通用 CSV / Excel（批量导出用） */
+    suspend fun exportRecordsCsv(ids: Set<Long>, format: UniversalCsv.ExportFormat): String =
+        withContext(Dispatchers.IO) {
+            val recs = if (ids.isEmpty()) allRecords.value else allRecords.value.filter { it.id in ids }
+            UniversalCsv.serialize(recs, dao.allCategoriesOnce(), format)
+        }
+
+    suspend fun exportRecordsExcel(ids: Set<Long>): ByteArray = withContext(Dispatchers.IO) {
+        val recs = if (ids.isEmpty()) allRecords.value else allRecords.value.filter { it.id in ids }
+        UniversalCsv.serializeExcel(recs, dao.allCategoriesOnce())
+    }
+
+    // ---------- 附件 ----------
+    fun attachmentsFor(recordId: Long): StateFlow<List<Attachment>> =
+        dao.attachments(recordId).stateIn(viewModelScope, sub, emptyList())
+
+    suspend fun deleteAttachment(a: Attachment) = withContext(Dispatchers.IO) {
+        dao.deleteAttachment(a)
+        runCatching { File(a.filePath).delete() }
+    }
+
+    /**
+     * 附件管理：扫描指定目录的图片文件，标注是否被数据库引用。
+     * @param kind "items"=实物主图目录，"attachments"=账单附件目录
+     */
+    suspend fun scanAttachmentFiles(kind: String): List<AttachmentFileInfo> = withContext(Dispatchers.IO) {
+        val dir = File(getApplication<Application>().filesDir, kind)
+        if (!dir.exists()) return@withContext emptyList()
+        // 建立 路径 -> 归属描述 的引用表
+        val refMap: Map<String, String> = if (kind == "items") {
+            dao.allItemsOnce().filter { it.imagePath.isNotBlank() }
+                .associate { it.imagePath to "物品：${it.name}" }
+        } else {
+            val records = dao.allRecordsOnce().associateBy { it.id }
+            dao.allAttachmentsOnce().associate { a ->
+                val r = records[a.recordId]
+                val label = r?.let { "${if (it.type == 0) "支出" else "收入"} ¥${"%.2f".format(it.amount)}" } ?: "账单 #${a.recordId}"
+                a.filePath to "账单：${label}"
+            }
+        }
+        (dir.listFiles()?.filter { it.isFile } ?: emptyList())
+            .map { f ->
+                val owner = refMap[f.absolutePath]
+                AttachmentFileInfo(
+                    path = f.absolutePath,
+                    name = f.name,
+                    size = f.length(),
+                    referenced = owner != null,
+                    ownerLabel = owner ?: ""
+                )
+            }
+            .sortedByDescending { it.size }
+    }
+
+    /** 删除一组图片文件（仅删文件，不动数据库；用于清理孤儿图片） */
+    suspend fun deleteImageFiles(paths: List<String>) = withContext(Dispatchers.IO) {
+        paths.forEach { runCatching { File(it).delete() } }
+    }
+
+    /** 为已存在的账单直接挂一个已落盘的附件路径 */
+    suspend fun addDbAttachment(recordId: Long, path: String) = withContext(Dispatchers.IO) {
+        dao.addAttachment(Attachment(0, recordId, path))
+    }
+
+    /** 把外部图片 Uri 复制到内部 attachments 目录，返回文件路径；失败返回 null */
+    suspend fun saveImageToAttachments(uri: android.net.Uri): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val dir = File(getApplication<Application>().filesDir, "attachments").apply { mkdirs() }
+            val file = File(dir, "att-${System.currentTimeMillis()}-${(Math.random() * 100000).toInt()}.jpg")
+            getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
+                val bitmap = BitmapFactory.decodeStream(input)
+                    ?: return@withContext null
+                FileOutputStream(file).use { out ->
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                }
+                bitmap.recycle()
+            } ?: return@withContext null
+            file.absolutePath
+        }.getOrNull()
+    }
+
+    // ---------- 外部分享进来的图片（截图直接分享到 App 识图） ----------
+    private val _externalImageUri = MutableStateFlow<android.net.Uri?>(null)
+    val externalImageUri: StateFlow<android.net.Uri?> = _externalImageUri.asStateFlow()
+
+    fun submitExternalImage(uri: android.net.Uri) { _externalImageUri.value = uri }
+    fun clearExternalImage() { _externalImageUri.value = null }
+
+    /** 保存 Bitmap 到附件目录（识图时直接把已解码的图存下来，省一次解码） */
+    suspend fun saveBitmapAttachment(bitmap: Bitmap): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val dir = File(getApplication<Application>().filesDir, "attachments").apply { mkdirs() }
+            val file = File(dir, "att-${System.currentTimeMillis()}-${(Math.random() * 100000).toInt()}.jpg")
+            FileOutputStream(file).use { out -> bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out) }
+            file.absolutePath
+        }.getOrNull()
+    }
+
+    fun addCategory(c: Category) = viewModelScope.launch { dao.addCategory(c) }
+    fun updateCategory(c: Category) = viewModelScope.launch { dao.updateCategory(c) }
+    /** 删除分类：自身或任一子分类已关联账单则拒绝；无账单时连同子分类一起删除 */
+    fun deleteCategory(c: Category) = viewModelScope.launch {
+        val children = dao.childrenOf(c.id)
+        if (dao.countRecordsInCategory(c.id) > 0) return@launch
+        if (children.any { dao.countRecordsInCategory(it.id) > 0 }) return@launch
+        if (children.isNotEmpty()) dao.deleteCategories(children)
+        dao.deleteCategory(c)
+    }
+
+    /** 收集账单附件图片（含 base64） */
+    private suspend fun collectAttachments(include: Boolean): List<CsvUtil.AttachmentBackup> {
+        if (!include) return emptyList()
+        return dao.allAttachmentsOnce().mapNotNull { a ->
+            val f = File(a.filePath)
+            if (!f.exists()) return@mapNotNull null
+            val bytes = runCatching { f.readBytes() }.getOrNull() ?: return@mapNotNull null
+            CsvUtil.AttachmentBackup(a.recordId, f.name, Base64.encodeToString(bytes, Base64.NO_WRAP))
+        }
+    }
+
+    /** 收集物品及主图（含 base64） */
+    private suspend fun collectItemBackups(includeImages: Boolean): List<CsvUtil.ItemBackup> =
+        dao.allItemsOnce().map { i ->
+            if (includeImages && i.imagePath.isNotBlank()) {
+                val f = File(i.imagePath)
+                val bytes = if (f.exists()) runCatching { f.readBytes() }.getOrNull() else null
+                if (bytes != null) CsvUtil.ItemBackup(i, f.name, Base64.encodeToString(bytes, Base64.NO_WRAP))
+                else CsvUtil.ItemBackup(i)
+            } else CsvUtil.ItemBackup(i)
+        }
+
+    /** 账单专用备份文本（含 BOM、账本、账单分类、账单，可带附件图片；不含任何记物数据）。 */
+    suspend fun exportBillsCsv(includeAttachments: Boolean = false): String = withContext(Dispatchers.IO) {
+        CsvUtil.serializeBills(
+            dao.allCategoriesOnce(), dao.allRecordsOnce(), dao.allBooksOnce(),
+            collectAttachments(includeAttachments)
+        )
+    }
+
+    /** 记物专用备份文本（含 BOM、账本、物品分类、物品；可含主图，不含任何账单数据）。 */
+    suspend fun exportItemsCsv(includeImages: Boolean = true): String = withContext(Dispatchers.IO) {
+        CsvUtil.serializeItems(
+            dao.allBooksOnce(), dao.allItemCategoriesOnce(), collectItemBackups(includeImages)
+        )
+    }
+
+    /** 全量备份（账单+记物，兼容旧调用方）。 */
+    suspend fun exportCsv(includeAttachments: Boolean = false): String = withContext(Dispatchers.IO) {
+        CsvUtil.serialize(
+            dao.allCategoriesOnce(), dao.allRecordsOnce(), dao.allBooksOnce(),
+            collectAttachments(includeAttachments),
+            dao.allItemCategoriesOnce(), collectItemBackups(includeAttachments)
+        )
+    }
+
+    /** 导出附件图片为一个 zip 字节数组；无附件返回 null。 */
+    suspend fun exportAttachmentsZip(): ByteArray? = withContext(Dispatchers.IO) {
+        val list = dao.allAttachmentsOnce()
+        if (list.isEmpty()) return@withContext null
+        val out = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(out).use { zip ->
+            list.forEach { a ->
+                val f = File(a.filePath)
+                if (f.exists()) {
+                    zip.putNextEntry(java.util.zip.ZipEntry("attachments/${f.name}"))
+                    f.inputStream().use { it.copyTo(zip) }
+                    zip.closeEntry()
+                }
+            }
+        }
+        out.toByteArray()
+    }
+
+    /**
+     * 导入备份。
+     * @param replace true=覆盖（清空该范围后按备份原样恢复，ID 保留）；false=追加（合并分类，重映射 ID）
+     * @param scope 导入范围：账单 / 记物 / 全部（ALL 用于兼容旧的全量备份）
+     */
+    suspend fun importCsv(
+        text: String,
+        replace: Boolean,
+        scope: ImportScope = ImportScope.ALL
+    ): ImportResult = withContext(Dispatchers.IO) {
+        val parsed = CsvUtil.parse(text)
+        val backup = parsed.data
+        // 备份里可能没有账本段（旧版 v1）：补一个日常账本即可
+        val booksInBackup = backup.books.ifEmpty { listOf(DEFAULT_BOOK) }
+        val wantBills = scope == ImportScope.BILLS || scope == ImportScope.ALL
+        val wantItems = scope == ImportScope.ITEMS || scope == ImportScope.ALL
+
+        var resCategories = 0
+        var resRecords = 0
+        var resAtt = 0
+        var resItemCats = 0
+        var resItems = 0
+        var resSkipped = 0
+
+        // 账本按名称映射到现有账本（不新建，避免影响账本列表）；覆盖+账单范围时先重建账本
+        if (replace && wantBills) {
+            dao.allAttachmentsOnce().forEach { runCatching { File(it.filePath).delete() } }
+            dao.clearRecords()
+            dao.clearAttachments()
+            dao.clearCategories()
+            dao.clearCustomBooks()
+            dao.clearBatches()
+            val restorableBooks = booksInBackup.map { b ->
+                if (b.name == DEFAULT_BOOK.name) b.copy(id = DEFAULT_BOOK_ID, builtIn = true)
+                else b.copy(id = if (b.id == DEFAULT_BOOK_ID) 0L else b.id)
+            }
+            dao.insertBooks(restorableBooks)
+        }
+
+        val bookMap = mutableMapOf<Long, Long>(DEFAULT_BOOK_ID to DEFAULT_BOOK_ID)
+        val existingBooks = dao.allBooksOnce()
+        booksInBackup.forEach { b ->
+            if (b.name == DEFAULT_BOOK.name) { bookMap[b.id] = DEFAULT_BOOK_ID; return@forEach }
+            val found = existingBooks.firstOrNull { it.name == b.name }
+            if (found != null) bookMap[b.id] = found.id
+        }
+
+        // ---------- 账单范围 ----------
+        if (wantBills) {
+            if (replace) {
+                dao.insertCategories(backup.categories)
+                dao.insertRecords(backup.records)
+                // 覆盖模式 id 原样保留，附件 recordId 直接对应
+                val recIdMap = backup.records.associate { it.id to it.id }
+                resAtt = restoreAttachments(backup.attachments, recIdMap)
+                resCategories = backup.categories.size
+                resRecords = backup.records.size
+            } else {
+                // 追加：分类做 旧 id -> 新 id 映射
+                val idMap = mutableMapOf<Long, Long>()
+                suspend fun ensureCategory(c: Category, mappedParent: Long): Long {
+                    val existing = dao.findCategoryByName(c.name, c.type, mappedParent)
+                    return if (existing != null) existing.id else
+                        dao.addCategory(c.copy(id = 0, parentId = mappedParent))
+                }
+                // 先一级后二级，保证 parentId 能映射到新 id
+                backup.categories.filter { it.parentId == 0L }.forEach { c ->
+                    idMap[c.id] = ensureCategory(c, 0L)
+                }
+                backup.categories.filter { it.parentId != 0L }.forEach { c ->
+                    idMap[c.id] = ensureCategory(c, idMap[c.parentId] ?: 0L)
+                }
+                val batchId = dao.addBatch(
+                    ImportBatch(platform = "本地备份追加", fileName = "备份导入", bookId = _currentBookId.value)
+                )
+                val pairs = backup.records.mapNotNull { r ->
+                    val mappedCat = idMap[r.categoryId]
+                    if (mappedCat == null) {
+                        resSkipped++
+                        null
+                    } else {
+                        r to r.copy(
+                            id = 0,
+                            categoryId = mappedCat,
+                            bookId = bookMap[r.bookId] ?: DEFAULT_BOOK_ID,
+                            importBatchId = batchId
+                        )
+                    }
+                }
+                val newIds = dao.insertRecords(pairs.map { it.second })
+                val recIdMap = pairs.mapIndexed { i, p -> p.first.id to newIds[i] }.toMap()
+                resAtt = restoreAttachments(backup.attachments, recIdMap)
+                resCategories = idMap.size
+                resRecords = pairs.size
+            }
+        }
+
+        // ---------- 记物范围 ----------
+        if (wantItems) {
+            if (replace) {
+                dao.clearItems()
+                dao.clearItemCategories()
+                if (backup.itemCategories.isNotEmpty()) dao.insertItemCategories(backup.itemCategories)
+                else DEFAULT_ITEM_CATEGORIES.forEach { c -> dao.addItemCategory(c.copy(id = 0)) }
+                val imgPaths = restoreItemImages(backup.items)
+                dao.insertItems(backup.items.map { b ->
+                    b.item.copy(
+                        imagePath = imgPaths[b.item.id] ?: "",
+                        bookId = bookMap[b.item.bookId] ?: DEFAULT_BOOK_ID
+                    )
+                })
+                resItemCats = backup.itemCategories.size
+                resItems = backup.items.size
+            } else {
+                // 追加：物品分类按 名称+父级 映射/新建；物品按新 id、映射后的分类与账本追加
+                val existingItemCats = dao.allItemCategoriesOnce().toMutableList()
+                val itemCatMap = mutableMapOf<Long, Long>()
+                suspend fun ensureItemCat(c: ItemCategory, mappedParent: Long): Long {
+                    val found = existingItemCats.firstOrNull {
+                        it.name == c.name.trim() && it.parentId == mappedParent
+                    }
+                    if (found != null) return found.id
+                    val newId = dao.addItemCategory(c.copy(id = 0, parentId = mappedParent))
+                    existingItemCats.add(c.copy(id = newId, parentId = mappedParent))
+                    return newId
+                }
+                backup.itemCategories.filter { it.parentId == 0L }.forEach { c ->
+                    itemCatMap[c.id] = ensureItemCat(c, 0L)
+                }
+                backup.itemCategories.filter { it.parentId != 0L }.forEach { c ->
+                    itemCatMap[c.id] = ensureItemCat(c, itemCatMap[c.parentId] ?: 0L)
+                }
+                val itemImgPaths = restoreItemImages(backup.items)
+                val itemsToInsert = backup.items.mapNotNull { b ->
+                    val cat = if (b.item.categoryId == 0L) 0L else itemCatMap[b.item.categoryId]
+                    if (b.item.categoryId != 0L && cat == null) return@mapNotNull null
+                    b.item.copy(
+                        id = 0,
+                        categoryId = cat ?: 0L,
+                        bookId = bookMap[b.item.bookId] ?: DEFAULT_BOOK_ID,
+                        imagePath = itemImgPaths[b.item.id] ?: ""
+                    )
+                }
+                dao.insertItems(itemsToInsert)
+                resItemCats = itemCatMap.size
+                resItems = itemsToInsert.size
+            }
+        }
+
+        if (replace && wantBills) withContext(Dispatchers.Main) { setCurrentBook(DEFAULT_BOOK_ID) }
+        ImportResult(
+            resCategories, resRecords,
+            parsed.categoryErrors, parsed.recordErrors,
+            resSkipped, resAtt, resItemCats, resItems
+        )
+    }
+
+    /** 把备份里的物品图片 base64 还原成图片文件，返回 旧物品id -> 图片路径 的映射 */
+    private suspend fun restoreItemImages(list: List<CsvUtil.ItemBackup>): Map<Long, String> =
+        withContext(Dispatchers.IO) {
+            if (list.isEmpty()) return@withContext emptyMap()
+            val dir = File(getApplication<Application>().filesDir, "items").apply { mkdirs() }
+            val map = mutableMapOf<Long, String>()
+            list.forEach { b ->
+                if (b.base64.isBlank()) return@forEach
+                val safe = b.imageFile.substringAfterLast('/').substringAfterLast('\\')
+                if (safe.isBlank() || safe == "." || safe == "..") return@forEach
+                val bytes = runCatching { Base64.decode(b.base64, Base64.DEFAULT) }.getOrNull()
+                    ?: return@forEach
+                val f = File(dir, "item-${System.currentTimeMillis()}-${(Math.random() * 100000).toInt()}.jpg")
+                val written = runCatching { FileOutputStream(f).use { it.write(bytes) } }.isSuccess
+                if (written) map[b.item.id] = f.absolutePath
+            }
+            map
+        }
+
+    // ========== 通用记账应用 CSV 导入 / 导出 ==========
+
+    data class UniversalImportResult(
+        val records: Int = 0,
+        val categoriesAdded: Int = 0,
+        val subcategoriesAdded: Int = 0,
+        val skipped: Int = 0,
+        val errors: Int = 0,
+        val platform: String = ""
+    )
+
+    /** 仅解析通用 CSV 文本（用于导入前预览），不写入数据库。 */
+    suspend fun previewUniversal(text: String): UniversalCsv.ParseResult = withContext(Dispatchers.IO) {
+        UniversalCsv.parse(text)
+    }
+
+    /** 仅解析通用 Excel（xlsx）字节（用于导入前预览），不写入数据库。 */
+    suspend fun previewUniversalExcel(bytes: ByteArray): UniversalCsv.ParseResult = withContext(Dispatchers.IO) {
+        UniversalCsv.parseExcel(bytes)
+    }
+
+    /**
+     * 导入主流记账应用导出的 CSV。按分类名映射到现有分类，不存在则自动新建（含二级分类），
+     * 全部写入指定账本。replace=true 时先清空账单（不动分类/账本）。
+     */
+    suspend fun importUniversal(
+        parsed: UniversalCsv.ParseResult,
+        replace: Boolean,
+        targetBookId: Long,
+        fileName: String = ""
+    ): UniversalImportResult = withContext(Dispatchers.IO) {
+        if (parsed.records.isEmpty()) {
+            return@withContext UniversalImportResult(skipped = parsed.skipped, errors = parsed.errors, platform = parsed.platform)
+        }
+        val existing = dao.allCategoriesOnce().toMutableList()
+        var addedParents = 0
+        var addedSubs = 0
+
+        fun colorIconFor(name: String, type: Int, parentId: Long): Pair<String, String> {
+            // 精确匹配（含同父级）：优先复用已有分类的颜色/图标
+            val preset = (DEFAULT_CATEGORIES + existing).firstOrNull {
+                it.name == name && it.type == type && it.parentId == parentId
+            }
+            if (preset != null) return preset.colorHex to preset.icon
+            // 内置二级分类：按名字找到其默认图标，颜色沿用所属一级分类
+            DEFAULT_SUBCATEGORIES.values.flatten().firstOrNull { it.first == name }?.let { sub ->
+                val parent = existing.firstOrNull { p ->
+                    p.parentId == 0L && DEFAULT_SUBCATEGORIES[p.name]?.any { s -> s.first == name } == true
+                }
+                if (parent != null) return parent.colorHex to sub.second
+                return (if (type == 0) "#9E9E9E" else "#BDBDBD") to sub.second
+            }
+            // 一级分类：取内置同名分类的配色
+            if (parentId == 0L) {
+                DEFAULT_CATEGORIES.firstOrNull { it.name == name && it.type == type }?.let {
+                    return it.colorHex to it.icon
+                }
+            }
+            return (if (type == 0) "#9E9E9E" else "#BDBDBD") to ""
+        }
+
+        suspend fun ensureCategory(name: String, type: Int, parentId: Long): Long {
+            val trimmed = name.trim().ifBlank { if (type == 1) "其他收入" else "其他" }
+            val found = existing.firstOrNull {
+                it.name == trimmed && it.type == type && it.parentId == parentId
+            }
+            if (found != null) return found.id
+            val (color, icon) = colorIconFor(trimmed, type, parentId)
+            val id = dao.addCategory(
+                Category(0, trimmed, type, color, icon, false, existing.size, parentId)
+            )
+            if (parentId == 0L) addedParents++ else addedSubs++
+            val created = Category(id, trimmed, type, color, icon, false, existing.size, parentId)
+            existing.add(created)
+            return id
+        }
+
+        if (replace) { dao.clearRecords(); dao.clearBatches() }
+        // 本次导入单独建批次，便于之后按批次撤销/删除
+        val batchId = dao.addBatch(
+            ImportBatch(
+                platform = parsed.platform,
+                fileName = fileName.ifBlank { parsed.platform },
+                createdAt = System.currentTimeMillis(),
+                bookId = targetBookId
+            )
+        )
+        val newRecords = parsed.records.map { u ->
+            val parentId = ensureCategory(u.category, u.type, 0L)
+            val catId = if (u.subCategory.isNotBlank()) ensureCategory(u.subCategory, u.type, parentId) else parentId
+            RecordEntity(
+                id = 0,
+                amount = u.amount,
+                type = u.type,
+                categoryId = catId,
+                note = buildString {
+                    if (u.note.isNotBlank()) append(u.note)
+                    if (u.account.isNotBlank()) {
+                        if (isNotEmpty()) append(" · ")
+                        append(u.account)
+                    }
+                },
+                timestamp = u.timestamp,
+                bookId = targetBookId,
+                source = RecordSource.MANUAL,
+                importBatchId = batchId
+            )
+        }
+        dao.insertRecords(newRecords)
+        UniversalImportResult(
+            records = newRecords.size,
+            categoriesAdded = addedParents,
+            subcategoriesAdded = addedSubs,
+            skipped = parsed.skipped,
+            errors = parsed.errors,
+            platform = parsed.platform
+        )
+    }
+
+    /** 导出为通用 CSV 文本（钱迹模板 / 简洁通用），导出全部账本账单。 */
+    suspend fun exportUniversal(format: UniversalCsv.ExportFormat): String = withContext(Dispatchers.IO) {
+        UniversalCsv.serialize(dao.allRecordsOnce(), dao.allCategoriesOnce(), format)
+    }
+
+    /** 导出为 Excel（xlsx）字节，导出全部账本账单。 */
+    suspend fun exportUniversalExcel(): ByteArray = withContext(Dispatchers.IO) {
+        UniversalCsv.serializeExcel(dao.allRecordsOnce(), dao.allCategoriesOnce())
+    }
+
+    /** 把备份里的附件 base64 还原成 App 内部图片文件并挂到恢复后的账单上 */
+    private suspend fun restoreAttachments(
+        list: List<CsvUtil.AttachmentBackup>,
+        recIdMap: Map<Long, Long>
+    ): Int = withContext(Dispatchers.IO) {
+        if (list.isEmpty()) return@withContext 0
+        val dir = File(getApplication<Application>().filesDir, "attachments").apply { mkdirs() }
+        var count = 0
+        list.forEach { a ->
+            val rid = recIdMap[a.recordId] ?: return@forEach
+            val safe = a.fileName.substringAfterLast('/').substringAfterLast('\\')
+            if (safe.isBlank() || safe == "." || safe == "..") return@forEach
+            val bytes = runCatching { Base64.decode(a.base64, Base64.DEFAULT) }.getOrNull()
+                ?: return@forEach
+            val f = File(dir, safe)
+            val written = runCatching { FileOutputStream(f).use { it.write(bytes) } }.isSuccess
+            if (!written) return@forEach
+            dao.addAttachment(Attachment(0, rid, f.absolutePath))
+            count++
+        }
+        count
+    }
+
+    // ---------- 账单/记物 数据变动自动同步 ----------
+    @OptIn(FlowPreview::class)
+    private fun watchChangesForAutoSync() {
+        viewModelScope.launch {
+            // 跳过 ViewModel 初次发射的现有数据，仅在后续真实变动时触发
+            allRecords.drop(1).debounce(1500).collectLatest {
+                if (!_autoSyncBillsOnChange.value) return@collectLatest
+                performAutoSync(ImportScope.BILLS)
+            }
+        }
+        viewModelScope.launch {
+            allItems.drop(1).debounce(1500).collectLatest {
+                if (!_autoSyncItemsOnChange.value) return@collectLatest
+                performAutoSync(ImportScope.ITEMS)
+            }
+        }
+    }
+
+    /**
+     * 物品变动时重排到期提醒闹钟（含首次加载）。
+     * 每次物品列表变化都重排：增删改后闹钟随之更新；关闭提醒的物品在 schedule 内先 cancel。
+     */
+    private fun watchItemsForReminders() {
+        viewModelScope.launch {
+            allItems.collect { list ->
+                ItemReminder.rescheduleAll(getApplication(), list)
+            }
+        }
+    }
+
+    init {
+        watchChangesForAutoSync()
+        watchItemsForReminders()
+    }
+}

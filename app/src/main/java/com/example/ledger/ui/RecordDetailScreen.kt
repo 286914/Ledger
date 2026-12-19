@@ -1,0 +1,271 @@
+package com.example.ledger.ui
+
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.navigation.NavHostController
+import kotlinx.coroutines.launch
+import com.example.ledger.data.Attachment
+import com.example.ledger.data.RecordSource
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.*
+
+/**
+ * 账单详情页：账单列表点击后先进入本页；点底部「编辑」才进入编辑页。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun RecordDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
+    val cats by vm.categories.collectAsState()
+    val allRecords by vm.allRecords.collectAsState()
+    val books by vm.books.collectAsState()
+    val allItems by vm.allItems.collectAsState()
+    val attachments by vm.attachmentsFor(id).collectAsState()
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("record_detail_extras", Context.MODE_PRIVATE) }
+    val rec = allRecords.firstOrNull { it.id == id }
+
+    if (rec == null) {
+        Scaffold(topBar = {
+            TopAppBar(title = { Text("账单详情") }, navigationIcon = {
+                IconButton(onClick = { nav.popBackStack() }) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
+                }
+            })
+        }) { pad ->
+            Box(Modifier.padding(pad).fillMaxSize(), Alignment.Center) { Text("账单不存在或已删除") }
+        }
+        return
+    }
+
+    val cat = cats.firstOrNull { it.id == rec.categoryId }
+    val parentName = cat?.parentId?.takeIf { it != 0L }
+        ?.let { pid -> cats.firstOrNull { it.id == pid }?.name }
+    val catLabel = listOfNotNull(parentName, cat?.name).joinToString(" / ")
+        .ifBlank { "未分类" }
+
+    var menu by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var showRefund by remember { mutableStateOf(false) }
+    var refundAmount by remember { mutableStateOf("") }
+    var noExpense by remember { mutableStateOf(prefs.getBoolean("${id}_noExpense", false)) }
+    var noBudget by remember { mutableStateOf(prefs.getBoolean("${id}_noBudget", false)) }
+    val pickAttachment = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { u ->
+        if (u != null) scope.launch { vm.saveImageToAttachments(u)?.let { p -> vm.addDbAttachment(id, p) } }
+    }
+
+    val fullFmt = remember { SimpleDateFormat("yyyy年MM月dd日 HH:mm", Locale.CHINA) }
+    val dateFmt = remember { SimpleDateFormat("yyyy年MM月dd日", Locale.CHINA) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("账单详情") },
+                navigationIcon = {
+                    IconButton(onClick = { nav.popBackStack() }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "更多") }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text("删除账单") }, onClick = {
+                            menu = false; confirmDelete = true
+                        })
+                    }
+                }
+            )
+        },
+        bottomBar = {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OutlinedButton(onClick = { showRefund = true; refundAmount = rec.amount.toString() },
+                    Modifier.weight(1f).height(48.dp)) { Text("退款") }
+                Button(onClick = { nav.navigate("record/${rec.id}") },
+                    Modifier.weight(1.4f).height(48.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = LedgerGreen)) { Text("编辑") }
+            }
+        }
+    ) { pad ->
+        Column(
+            Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // 金额卡
+            WhiteCard {
+                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CategoryGlyph(
+                        name = cat?.name ?: "其他", icon = cat?.icon, size = 40.dp,
+                        containerColor = Color(0xFFE8F2EE), contentColor = LedgerGreen
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(catLabel, style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.weight(1f))
+                    Text(
+                        (if (rec.type == 0) "-" else "+") + money(rec.amount),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = if (rec.type == 0) MaterialTheme.colorScheme.error else billIncomeGreen
+                    )
+                }
+            }
+
+            // 基础信息
+            WhiteCard {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    DetailRow("账单日期", fullFmt.format(Date(rec.timestamp)))
+                    DetailRow("备注", rec.note.ifBlank { "无" })
+                    DetailRow("附件", if (attachments.isEmpty()) "点击添加" else "${attachments.size} 张") {
+                        pickAttachment.launch("image/*")
+                    }
+                    attachments.forEach { a: Attachment ->
+                        val file = File(a.filePath)
+                        if (file.exists()) {
+                            val bmp = remember(a.filePath) {
+                                runCatching { BitmapFactory.decodeFile(a.filePath) }.getOrNull()
+                            }
+                            if (bmp != null) {
+                                Image(bmp.asImageBitmap(), null,
+                                    Modifier.padding(start = 96.dp, bottom = 6.dp)
+                                        .size(72.dp).clip(RoundedCornerShape(8.dp)),
+                                    contentScale = ContentScale.Crop)
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(0.12f))
+                    SwitchRow("不计入收支", noExpense) {
+                        noExpense = it; prefs.edit().putBoolean("${id}_noExpense", it).apply()
+                    }
+                    SwitchRow("不计入预算", noBudget) {
+                        noBudget = it; prefs.edit().putBoolean("${id}_noBudget", it).apply()
+                    }
+                }
+            }
+
+            // 归属信息
+            WhiteCard {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    DetailRow("所属账本", books.firstOrNull { it.id == rec.bookId }?.name ?: "日常账本")
+                    DetailRow("地点信息", prefs.getString("${id}_location", "").orEmpty().ifBlank { "无" })
+                    DetailRow("记录时间", dateFmt.format(Date(rec.timestamp)))
+                    DetailRow("记录方式", RecordSource.label(rec.source))
+                }
+            }
+
+            // 物品关联：已关联则跳转物品详情，否则提供「记录物品」入口（带上账单信息预填）
+            WhiteCard {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    val linkedItem = allItems.firstOrNull { it.id == rec.itemId }
+                    if (linkedItem != null) {
+                        InlineActionRow("关联物品", linkedItem.name) {
+                            nav.navigate("itemDetail/${linkedItem.id}")
+                        }
+                    } else {
+                        InlineActionRow("记录物品", "", placeholder = "为这笔账单记一件物品") {
+                            nav.navigate("itemEdit/0?fromRecord=${rec.id}")
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("删除账单") },
+            text = { Text("确定删除这笔账单？删除后无法恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.deleteRecord(rec); confirmDelete = false; nav.popBackStack()
+                }) { Text("删除") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("取消") } }
+        )
+    }
+
+    if (showRefund) {
+        AlertDialog(
+            onDismissRequest = { showRefund = false },
+            title = { Text("退款") },
+            text = {
+                Column {
+                    Text("将记一笔相反方向的账单，分类与原账单一致。")
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(refundAmount, { refundAmount = it },
+                        label = { Text("退款金额") }, singleLine = true,
+                        modifier = Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = (refundAmount.toDoubleOrNull() ?: 0.0) > 0, onClick = {
+                    val v = refundAmount.toDoubleOrNull() ?: 0.0
+                    if (v > 0) {
+                        vm.addRecord(
+                            if (rec.type == 0) 1 else 0, rec.categoryId, v,
+                            "退款：${rec.note}", System.currentTimeMillis(),
+                            bookId = rec.bookId, source = RecordSource.MANUAL, imageUri = null
+                        )
+                        showRefund = false; nav.popBackStack()
+                    }
+                }) { Text("确定") }
+            },
+            dismissButton = { TextButton(onClick = { showRefund = false }) { Text("取消") } }
+        )
+    }
+}
+
+@Composable
+private fun DetailRow(
+    label: String,
+    value: String,
+    valueColor: Color = MaterialTheme.colorScheme.onSurface,
+    onClick: (() -> Unit)? = null
+) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 52.dp)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.outline)
+        Text(value, style = MaterialTheme.typography.bodyMedium, color = valueColor,
+            maxLines = 2, softWrap = true)
+    }
+}
+
+@Composable
+private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}

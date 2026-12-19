@@ -1,0 +1,510 @@
+package com.example.ledger.ui
+
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.navigation.NavHostController
+import com.example.ledger.data.ItemEntity
+import com.example.ledger.data.ItemStatus
+import com.example.ledger.data.RecordEntity
+import com.example.ledger.data.ValidityType
+import com.example.ledger.data.ValidityUnit
+import com.example.ledger.data.dailyCost
+import kotlinx.coroutines.launch
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.*
+
+/**
+ * 物品详情页：行内直接编辑风格（浅灰底 + 白色圆角卡片 + 左标签右值）。
+ * 点击任意字段就地编辑，无需跳转编辑页；关联账单可点击跳转到对应账单。
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun ItemDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
+    val allItems by vm.allItems.collectAsState()
+    val itemCatMap by vm.itemCategoryMap.collectAsState()
+    val allRecords by vm.allRecords.collectAsState()
+    val categoryMap by vm.categoryMap.collectAsState()
+    val books by vm.books.collectAsState()
+    val cats by vm.itemCategories.collectAsState()
+    val soonDays by vm.expirySoonDays.collectAsState()
+    val item = remember(id, allItems) { allItems.find { it.id == id } }
+    val dateFmt = remember { SimpleDateFormat("yyyy年M月d日", Locale.CHINA) }
+    val scope = rememberCoroutineScope()
+
+    // 日期弹窗状态用 rememberSaveable，避免横竖屏/进程重建后弹窗消失但状态丢失。
+    var showDate by rememberSaveable { mutableStateOf(false) }
+    var catPicker by remember { mutableStateOf(false) }
+    var statusPicker by remember { mutableStateOf(false) }
+    var linkPicker by remember { mutableStateOf(false) }
+    var pendingDelete by remember { mutableStateOf(false) }
+
+    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null && item != null) {
+            scope.launch { vm.saveItemImage(uri)?.let { p -> vm.saveItem(item.copy(imagePath = p)) } }
+        }
+    }
+
+    Scaffold(topBar = {
+        TopAppBar(
+            title = { Text("物品详情") },
+            navigationIcon = {
+                IconButton(onClick = { nav.popBackStack() }) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
+                }
+            },
+            actions = {
+                IconButton(onClick = { nav.navigate("itemEdit/$id") }) {
+                    Icon(Icons.Filled.Edit, "完整编辑")
+                }
+                IconButton(onClick = { pendingDelete = true }) {
+                    Icon(Icons.Filled.Delete, "删除")
+                }
+            }
+        )
+    }) { pad ->
+        if (item == null) {
+            Box(Modifier.fillMaxSize().padding(pad), Alignment.Center) {
+                Text("物品不存在或已删除", color = MaterialTheme.colorScheme.outline)
+            }
+            return@Scaffold
+        }
+        val cur = item
+        val cat = itemCatMap[cur.categoryId]
+        val bookName = books.firstOrNull { it.id == cur.bookId }?.name ?: "日常账本"
+        val linkedRecord = allRecords.firstOrNull { it.id == cur.recordId }
+        val statusColor = when (cur.status) {
+            ItemStatus.IDLE -> Color(0xFF9E9E9E)
+            ItemStatus.DISPOSED -> Color(0xFFB71C1C)
+            else -> Color(0xFF43A047) // 使用中：绿色胶囊（呼应参考图）
+        }
+
+        fun update(transform: (ItemEntity) -> ItemEntity) {
+            vm.saveItem(transform(cur))
+        }
+
+        Column(
+            Modifier.padding(pad).verticalScroll(rememberScrollState()).padding(16.dp)
+                .clearFocusOnTap(),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // ===== 卡片1：主图 + 名称 + 价格 =====
+            WhiteCard {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    DetailEditableRow(
+                        label = "物品名称",
+                        value = cur.name,
+                        placeholder = "点击填写名称",
+                        valueStyle = MaterialTheme.typography.titleMedium,
+                        valueBold = true,
+                        leadingImage = cur.imagePath,
+                        onSave = { v -> update { it.copy(name = v.trim()) } }
+                    )
+                    HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                    DetailEditableRow("购入价格",
+                        value = if (cur.price > 0) cur.price.toString() else "",
+                        displayText = if (cur.price > 0) money(cur.price) else "",
+                        placeholder = "点击添加", numeric = true, prefix = "¥",
+                        onSave = { v -> update { it.copy(price = v.toDoubleOrNull() ?: 0.0) } })
+                    DetailEditableRow("额外费用",
+                        value = if (cur.extraCost > 0) cur.extraCost.toString() else "",
+                        displayText = if (cur.extraCost > 0) money(cur.extraCost) else "",
+                        placeholder = "点击添加", numeric = true, prefix = "¥",
+                        onSave = { v -> update { it.copy(extraCost = v.toDoubleOrNull() ?: 0.0) } })
+                    DetailEditableRow(
+                        "购买日期", if (cur.purchaseDate > 0) dateFmt.format(Date(cur.purchaseDate)) else "",
+                        "点击添加", onClickOverride = { showDate = true }
+                    )
+                    DetailEditableRow(
+                        "物品分类", listOfNotNull(cat?.icon, cat?.name).joinToString(" "),
+                        "点击选择", onClickOverride = { catPicker = true }
+                    )
+                }
+            }
+
+            // ===== 卡片2：状态 / 位置 / 主图 / 数量 / 备注 / 账本 =====
+            WhiteCard {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable { statusPicker = true },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("物品状态", style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.outline,
+                            modifier = Modifier.weight(1f))
+                        Surface(shape = RoundedCornerShape(8.dp), color = statusColor.copy(alpha = 0.16f)) {
+                            Text(ItemStatus.label(cur.status),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = statusColor, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
+                        }
+                    }
+                    DetailEditableRow("存放位置", cur.location, "点击添加",
+                        onSave = { v -> update { it.copy(location = v.trim()) } })
+                    DetailEditableRow("图片附件", if (cur.imagePath.isNotBlank()) "1 张" else "",
+                        "点击添加", onClickOverride = { pickImage.launch("image/*") })
+                    DetailEditableRow("数量", if (cur.quantity > 0) "${cur.quantity}" else "",
+                        "点击添加", numeric = true, intOnly = true,
+                        onSave = { v -> update { it.copy(quantity = v.toIntOrNull()?.coerceAtLeast(1) ?: 1) } })
+                    DetailEditableRow("备注说明", cur.note, "请输入备注",
+                        onSave = { v -> update { it.copy(note = v.trim()) } })
+                    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("所属账本", style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.outline, modifier = Modifier.weight(1f))
+                        Text(bookName, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+
+            // ===== 卡片3：账单联动（单击跳转账单；点右侧编辑图标才进入关联编辑） =====
+            WhiteCard {
+                Column(Modifier.padding(16.dp)) {
+                    Text("账单联动", style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.height(6.dp))
+                    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        // 首次点击：跳转到关联账单（未关联时退化为打开选择器）
+                        Row(
+                            Modifier.weight(1f).heightIn(min = 52.dp).clickable {
+                                if (linkedRecord != null) nav.navigate("recordDetail/${linkedRecord.id}")
+                                else linkPicker = true
+                            },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("关联账单", style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.outline,
+                                modifier = Modifier.weight(1f))
+                            if (linkedRecord != null) {
+                                val catName = categoryMap[linkedRecord.categoryId]?.name ?: "账单"
+                                Text("${if (linkedRecord.type == 0) "-" else "+"}${money(linkedRecord.amount)} · $catName",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.width(4.dp))
+                                Icon(Icons.Filled.ChevronRight, null, Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.outline)
+                            } else {
+                                Text("点击关联", style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.outline)
+                            }
+                        }
+                        // 二次点击（编辑图标）：更换/解除关联账单
+                        IconButton(onClick = { linkPicker = true }) {
+                            Icon(Icons.Filled.Link, "编辑关联账单",
+                                tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                    Text("点击整行跳转账单 · 点右侧图标更换关联",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.outline)
+                }
+            }
+
+            // ===== 卡片4：成本与提醒 =====
+            WhiteCard {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("计入日均成本", style = MaterialTheme.typography.bodyMedium)
+                            val daily = cur.dailyCost()
+                            Text(
+                                if (cur.countInDailyCost && daily != null) "当前日均 ${money(daily)}/天"
+                                else "按持有天数摊销购买价与额外费用",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.outline
+                            )
+                        }
+                        Switch(checked = cur.countInDailyCost,
+                            onCheckedChange = { v -> update { it.copy(countInDailyCost = v) } })
+                    }
+                    HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                    Text("有效期", style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    ValidityEditor(
+                        type = cur.validityType, amount = cur.validityAmount, unit = cur.validityUnit,
+                        fixedDate = cur.fixedExpiryDate, purchaseDate = cur.purchaseDate, soonDays = soonDays,
+                        onTypeChange = { v -> update {
+                            it.copy(validityType = v,
+                                shelfLifeDays = if (v == ValidityType.SHELF_LIFE) it.validityAmount else 0)
+                        } },
+                        onAmountChange = { v -> update {
+                            it.copy(validityAmount = v,
+                                shelfLifeDays = if (it.validityType == ValidityType.SHELF_LIFE) v else 0)
+                        } },
+                        onUnitChange = { v -> update { it.copy(validityUnit = v) } },
+                        onFixedDateChange = { v -> update { it.copy(fixedExpiryDate = v) } }
+                    )
+                    HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("到期提醒", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                if (!cur.remindEnabled) "未开启"
+                                else if (cur.validityEndDate() <= 0) "需先填写有效期"
+                                else if (cur.remindDaysBefore < 0) "到期当天提醒"
+                                else "提前 ${cur.remindDaysBefore} 天提醒",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.outline
+                            )
+                        }
+                        Switch(checked = cur.remindEnabled,
+                            onCheckedChange = { v -> update { it.copy(remindEnabled = v) } })
+                    }
+                    if (cur.remindEnabled) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(-1, 1, 3, 7, 15, 30).forEach { d ->
+                                FilterChip(
+                                    selected = cur.remindDaysBefore == d,
+                                    onClick = { update { it.copy(remindDaysBefore = d) } },
+                                    label = { Text(if (d < 0) "到期当天" else "提前 ${d} 天") }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+
+    // 购买日期选择（中文日历，修正中文星期缩写与 UTC 日期偏移问题）
+    if (showDate && item != null) {
+        DateWheelDialog(
+            initialMillis = item.purchaseDate,
+            title = "选择购买日期",
+            onDismiss = { showDate = false },
+            onConfirm = { picked ->
+                vm.saveItem(item.copy(purchaseDate = picked))
+                showDate = false
+            }
+        )
+    }
+
+    // 分类选择
+    if (catPicker && item != null) {
+        val parents = cats.filter { it.parentId == 0L }
+        AlertDialog(
+            onDismissRequest = { catPicker = false },
+            title = { Text("选择物品分类") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    parents.forEach { p ->
+                        Text(p.icon + " " + p.name, style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.padding(vertical = 6.dp).clickable {
+                                vm.saveItem(item.copy(categoryId = p.id)); catPicker = false
+                            })
+                        cats.filter { it.parentId == p.id }.forEach { c ->
+                            Text("    ${c.icon} ${c.name}", style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.padding(vertical = 4.dp).clickable {
+                                    vm.saveItem(item.copy(categoryId = c.id)); catPicker = false
+                                })
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { catPicker = false }) { Text("关闭") } }
+        )
+    }
+
+    // 状态选择
+    if (statusPicker && item != null) {
+        AlertDialog(
+            onDismissRequest = { statusPicker = false },
+            title = { Text("物品状态") },
+            text = {
+                Column {
+                    listOf(ItemStatus.IN_USE, ItemStatus.IDLE, ItemStatus.DISPOSED).forEach { s ->
+                        Row(Modifier.fillMaxWidth().height(48.dp).clickable {
+                            vm.saveItem(item.copy(status = s)); statusPicker = false
+                        }, verticalAlignment = Alignment.CenterVertically) {
+                            Text(ItemStatus.label(s), style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { statusPicker = false }) { Text("关闭") } }
+        )
+    }
+
+    // 关联账单选择
+    if (linkPicker && item != null) {
+        AlertDialog(
+            onDismissRequest = { linkPicker = false },
+            title = { Text("关联账单") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("选择要关联到该物品的账单（最近 50 笔）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.outline)
+                    // 解除关联
+                    Row(Modifier.fillMaxWidth().height(52.dp).clickable {
+                        vm.linkItemToRecord(item.id, 0L); linkPicker = false
+                    }, verticalAlignment = Alignment.CenterVertically) {
+                        Text("无 · 解除关联", style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error)
+                    }
+                    HorizontalDivider()
+                    allRecords.take(50).forEach { r: RecordEntity ->
+                        val catName = categoryMap[r.categoryId]?.name ?: "账单"
+                        Row(Modifier.fillMaxWidth().height(52.dp).clickable {
+                            vm.linkItemToRecord(item.id, r.id); linkPicker = false
+                        }, verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("$catName ${if (r.note.isNotBlank()) "· ${r.note}" else ""}",
+                                    style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                                Text(dateFmt.format(Date(r.timestamp)),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.outline)
+                            }
+                            Text("${if (r.type == 0) "-" else "+"}${money(r.amount)}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (r.type == 0) MaterialTheme.colorScheme.error else Color(0xFF2E7D32))
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { linkPicker = false }) { Text("关闭") } }
+        )
+    }
+
+    // 删除确认
+    if (pendingDelete && item != null) {
+        AlertDialog(
+            onDismissRequest = { pendingDelete = false },
+            title = { Text("删除物品") },
+            text = { Text("确定删除「${item.name}」？关联账单不会被删除。") },
+            confirmButton = {
+                TextButton(onClick = { vm.deleteItem(item) { nav.popBackStack() } }) {
+                    Text("删除", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = { TextButton(onClick = { pendingDelete = false }) { Text("取消") } }
+        )
+    }
+}
+
+/**
+ * 行内可编辑行：左标签、右值。点击值就地把 TextField 编辑；
+ * onClickOverride 存在时改为自定义点击（日期/分类/选图等）。
+ */
+@Composable
+private fun DetailEditableRow(
+    label: String,
+    value: String,
+    placeholder: String = "点击添加",
+    displayText: String = "",      // 已格式化的显示文本（如带 ¥ 千分位）；为空时用 value
+    valueStyle: TextStyle = MaterialTheme.typography.bodyMedium,
+    valueBold: Boolean = false,
+    numeric: Boolean = false,
+    intOnly: Boolean = false,
+    prefix: String = "",
+    leadingImage: String = "",
+    onClickOverride: (() -> Unit)? = null,
+    onSave: ((String) -> Unit)? = null
+) {
+    var editing by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf(value) }
+    var focusedOnce by remember { mutableStateOf(false) }
+    val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(editing) {
+        if (editing) { draft = value; focusedOnce = false; focusRequester.requestFocus() }
+    }
+    fun finish() {
+        if (editing) editing = false
+    }
+
+    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (leadingImage.isNotBlank() && File(leadingImage).exists()) {
+            val bmp = remember(leadingImage) { runCatching { BitmapFactory.decodeFile(leadingImage) }.getOrNull() }
+            if (bmp != null) {
+                Image(bmp.asImageBitmap(), null,
+                    Modifier.size(46.dp).clip(RoundedCornerShape(8.dp)).padding(end = 8.dp),
+                    contentScale = ContentScale.Crop)
+            }
+        }
+        Text(label, style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.outline,
+            modifier = Modifier.weight(1f))
+
+        if (editing) {
+            CompactInlineTextField(
+                value = draft,
+                onValueChange = { new ->
+                    val filtered = if (intOnly) new.filter { it.isDigit() }
+                    else if (numeric) new.filter { it.isDigit() || it == '.' }
+                    else new
+                    draft = filtered
+                    onSave?.invoke(filtered) // 填写即保存：每次输入即刻落库
+                },
+                textStyle = valueStyle,
+                prefix = prefix,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = if (numeric) KeyboardType.Decimal else KeyboardType.Text,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(onDone = {
+                    finish(); focusManager.clearFocus()
+                }),
+                focusRequester = focusRequester,
+                onFocusChanged = { focused ->
+                    if (focused) focusedOnce = true
+                    else if (focusedOnce) finish()
+                },
+                modifier = Modifier.weight(1.2f)
+            )
+        } else {
+            Row(
+                Modifier.clickable {
+                    if (onClickOverride != null) onClickOverride()
+                    else if (onSave != null) { draft = value; editing = true }
+                },
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    if (value.isBlank()) placeholder
+                    else if (displayText.isNotBlank()) displayText
+                    else if (prefix.isNotBlank()) prefix + value
+                    else value,
+                    style = valueStyle,
+                    fontWeight = if (valueBold) FontWeight.Bold else FontWeight.Normal,
+                    color = if (value.isBlank()) MaterialTheme.colorScheme.outline
+                    else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1
+                )
+                Spacer(Modifier.width(4.dp))
+                Icon(Icons.Filled.ChevronRight, null, Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.outline)
+            }
+        }
+    }
+}

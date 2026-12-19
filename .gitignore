@@ -1,0 +1,31 @@
+# Gradle / Android build
+.gradle/
+build/
+app/build/
+**/build/
+local.properties
+*.iml
+.idea/
+.externalNativeBuild/
+.cxx/
+
+# Keystore & signing secrets
+*.jks
+*.keystore
+signing.properties
+
+# Screenshots & temp images at project root (dev only)
+/*.png
+/*.jpg
+/*.jpeg
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# APK archives (keep source repo lean; release via GitHub Releases)
+*.apk
+
+# Local offline gradle distributions & nested backup repo
+gradle/local-dist/
+banbeng/
