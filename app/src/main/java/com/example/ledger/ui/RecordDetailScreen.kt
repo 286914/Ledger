@@ -72,6 +72,7 @@ fun RecordDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
     var confirmDelete by remember { mutableStateOf(false) }
     var showRefund by remember { mutableStateOf(false) }
     var refundAmount by remember { mutableStateOf("") }
+    var zoomBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var noExpense by remember { mutableStateOf(prefs.getBoolean("${id}_noExpense", false)) }
     var noBudget by remember { mutableStateOf(prefs.getBoolean("${id}_noBudget", false)) }
     val pickAttachment = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { u ->
@@ -141,21 +142,42 @@ fun RecordDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
             WhiteCard {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                     DetailRow("账单日期", fullFmt.format(Date(rec.timestamp)))
-                    DetailRow("备注", rec.note.ifBlank { "无" })
+                    // 备注完整换行显示（不截断），label 固定宽度对齐其他行
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Text("备注", Modifier.width(96.dp), style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.outline)
+                        Text(
+                            rec.note.ifBlank { "无" },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (rec.note.isBlank()) MaterialTheme.colorScheme.outline
+                                    else MaterialTheme.colorScheme.onSurface,
+                            softWrap = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                     DetailRow("附件", if (attachments.isEmpty()) "点击添加" else "${attachments.size} 张") {
                         pickAttachment.launch("image/*")
                     }
-                    attachments.forEach { a: Attachment ->
-                        val file = File(a.filePath)
-                        if (file.exists()) {
-                            val bmp = remember(a.filePath) {
-                                runCatching { BitmapFactory.decodeFile(a.filePath) }.getOrNull()
-                            }
-                            if (bmp != null) {
-                                Image(bmp.asImageBitmap(), null,
-                                    Modifier.padding(start = 96.dp, bottom = 6.dp)
-                                        .size(72.dp).clip(RoundedCornerShape(8.dp)),
-                                    contentScale = ContentScale.Crop)
+                    // 附件缩略图横向排列，点击放大
+                    val validAttachments = attachments.filter { File(it.filePath).exists() }
+                    if (validAttachments.isNotEmpty()) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            validAttachments.forEach { a: Attachment ->
+                                val bmp = remember(a.filePath) {
+                                    runCatching { BitmapFactory.decodeFile(a.filePath) }.getOrNull()
+                                }
+                                if (bmp != null) {
+                                    Image(bmp.asImageBitmap(), null,
+                                        Modifier.size(72.dp).clip(RoundedCornerShape(8.dp))
+                                            .clickable { zoomBitmap = bmp },
+                                        contentScale = ContentScale.Crop)
+                                }
                             }
                         }
                     }
@@ -241,6 +263,8 @@ fun RecordDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
             dismissButton = { TextButton(onClick = { showRefund = false }) { Text("取消") } }
         )
     }
+
+    zoomBitmap?.let { FullScreenImageDialog(it, "账单附件", onDismiss = { zoomBitmap = null }) }
 }
 
 @Composable
@@ -255,10 +279,10 @@ private fun DetailRow(
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+        Text(label, Modifier.width(96.dp), style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.outline)
         Text(value, style = MaterialTheme.typography.bodyMedium, color = valueColor,
-            maxLines = 2, softWrap = true)
+            modifier = Modifier.weight(1f), softWrap = true)
     }
 }
 

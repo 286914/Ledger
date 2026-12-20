@@ -66,6 +66,7 @@ fun ItemDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
     var statusPicker by remember { mutableStateOf(false) }
     var linkPicker by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf(false) }
+    var zoomBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
 
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null && item != null) {
@@ -126,6 +127,12 @@ fun ItemDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
                         valueStyle = MaterialTheme.typography.titleMedium,
                         valueBold = true,
                         leadingImage = cur.imagePath,
+                        onImageClick = {
+                            if (File(cur.imagePath).exists()) {
+                                runCatching { BitmapFactory.decodeFile(cur.imagePath) }.getOrNull()
+                                    ?.let { zoomBitmap = it }
+                            }
+                        },
                         onSave = { v -> update { it.copy(name = v.trim()) } }
                     )
                     HorizontalDivider(Modifier.padding(vertical = 6.dp))
@@ -410,6 +417,8 @@ fun ItemDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
             dismissButton = { TextButton(onClick = { pendingDelete = false }) { Text("取消") } }
         )
     }
+
+    zoomBitmap?.let { FullScreenImageDialog(it, "物品图片", onDismiss = { zoomBitmap = null }) }
 }
 
 /**
@@ -429,6 +438,7 @@ private fun DetailEditableRow(
     prefix: String = "",
     leadingImage: String = "",
     onClickOverride: (() -> Unit)? = null,
+    onImageClick: (() -> Unit)? = null,
     onSave: ((String) -> Unit)? = null
 ) {
     var editing by remember { mutableStateOf(false) }
@@ -448,7 +458,8 @@ private fun DetailEditableRow(
             val bmp = remember(leadingImage) { runCatching { BitmapFactory.decodeFile(leadingImage) }.getOrNull() }
             if (bmp != null) {
                 Image(bmp.asImageBitmap(), null,
-                    Modifier.size(46.dp).clip(RoundedCornerShape(8.dp)).padding(end = 8.dp),
+                    Modifier.size(46.dp).clip(RoundedCornerShape(8.dp)).padding(end = 8.dp)
+                        .then(if (onImageClick != null) Modifier.clickable { onImageClick() } else Modifier),
                     contentScale = ContentScale.Crop)
             }
         }

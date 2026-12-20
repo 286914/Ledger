@@ -54,6 +54,7 @@ fun ItemListScreen(
     val scope = rememberCoroutineScope()
 
     var query by remember { mutableStateOf("") }
+    var zoomBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var selectMode by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var showFilter by remember { mutableStateOf(false) }
@@ -408,7 +409,8 @@ fun ItemListScreen(
                         selectMode = selectMode,
                         onClick = { nav.navigate("itemDetail/${item.id}") },
                         onLongClick = { selectMode = true; selected = setOf(item.id) },
-                        onSelect = { toggleSelect(item.id) }
+                        onSelect = { toggleSelect(item.id) },
+                        onZoom = { zoomBitmap = it }
                     )
                 }
                 if (filtered.isEmpty()) {
@@ -484,6 +486,7 @@ fun ItemListScreen(
             onDismiss = { showItemStats = false }
         )
     }
+    zoomBitmap?.let { FullScreenImageDialog(it, "物品图片", onDismiss = { zoomBitmap = null }) }
 }
 
 /** 首页临期提醒小卡：显示临期/过期数量，点击查看清单 */
@@ -642,7 +645,8 @@ private fun ItemRow(
     selectMode: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onSelect: () -> Unit
+    onSelect: () -> Unit,
+    onZoom: (android.graphics.Bitmap) -> Unit
 ) {
     val expiry = remember(item.validityType, item.validityAmount, item.validityUnit,
         item.fixedExpiryDate, item.purchaseDate, soonDays) { item.expiryInfo(soonDays) }
@@ -669,7 +673,8 @@ private fun ItemRow(
                 if (bmp != null) {
                     Image(
                         bmp.asImageBitmap(), null,
-                        Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)),
+                        Modifier.size(48.dp).clip(RoundedCornerShape(8.dp))
+                            .clickable { onZoom(bmp) },
                         contentScale = ContentScale.Crop
                     )
                 } else {

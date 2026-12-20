@@ -45,6 +45,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         handleShareIntent(intent)
+        handleViewIntent(intent)
         handleReminderIntent(intent)
         requestNotificationPermissionIfNeeded()
         // 修复：开关保留为开、但服务因进程被杀/强停丢失时，打开 App 自动恢复 MCP 服务。
@@ -68,6 +69,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         handleShareIntent(intent)
+        handleViewIntent(intent)
         handleReminderIntent(intent)
     }
 
@@ -91,6 +93,18 @@ class MainActivity : ComponentActivity() {
         super.onStop()
         // 退出/切后台前自动同步：账单与记物各按自己的开关执行（关闭或次数用尽时内部静默跳过）
         vm.syncOnExit()
+    }
+
+    /** 接收文件管理器/其他应用「用本应用打开」的 CSV / Excel 账单文件 */
+    private fun handleViewIntent(intent: android.content.Intent?) {
+        if (intent?.action != android.content.Intent.ACTION_VIEW) return
+        val uri = intent.data ?: return
+        runCatching {
+            contentResolver.takePersistableUriPermission(
+                uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        }
+        vm.submitExternalImport(uri)
     }
 
     /** 接收系统/其他应用分享进来的图片（如相册截图 -> 分享到记账本） */
@@ -133,6 +147,14 @@ fun LedgerApp(vm: AppViewModel = viewModel()) {
         val current = nav.currentDestination?.route
         if (externalImage != null && current != "scanReceipt") {
             nav.navigate("scanReceipt")
+        }
+    }
+    // 文件管理器打开 CSV/Excel：跳到账单导入页，由页面读取 uri 并解析
+    val externalImport by vm.externalImportUri.collectAsState()
+    LaunchedEffect(externalImport) {
+        val current = nav.currentDestination?.route
+        if (externalImport != null && current != "importBills") {
+            nav.navigate("importBills")
         }
     }
     // 到期提醒通知点击：跳到物品详情，并消费这次请求

@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,6 +37,7 @@ fun ScanReceiptScreen(vm: AppViewModel, nav: NavHostController) {
     val autoSaveAttachment by vm.autoSaveScanAttachment.collectAsState()
 
     var preview by remember { mutableStateOf<Bitmap?>(null) }
+    var zoomBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var busy by remember { mutableStateOf(false) }
     var hint by remember { mutableStateOf<String?>(null) }
     val draft = rememberBillDraftState()
@@ -172,7 +174,11 @@ fun ScanReceiptScreen(vm: AppViewModel, nav: NavHostController) {
             }
 
             preview?.let { bmp ->
-                Card(Modifier.fillMaxWidth().height(200.dp), shape = RoundedCornerShape(12.dp)) {
+                Card(
+                    Modifier.fillMaxWidth().height(200.dp)
+                        .clickable { zoomBitmap = bmp },
+                    shape = RoundedCornerShape(12.dp)
+                ) {
                     Image(bmp.asImageBitmap(), null, Modifier.fillMaxWidth(), contentScale = ContentScale.Crop)
                 }
             }
@@ -190,4 +196,6 @@ fun ScanReceiptScreen(vm: AppViewModel, nav: NavHostController) {
             }
         }
     }
+
+    zoomBitmap?.let { FullScreenImageDialog(it, "正在识别的图片", onDismiss = { zoomBitmap = null }) }
 }

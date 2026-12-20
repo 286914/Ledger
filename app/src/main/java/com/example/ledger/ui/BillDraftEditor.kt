@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -70,8 +72,7 @@ fun BillDraftEditor(
     nav: androidx.navigation.NavHostController? = null,
     onSaved: () -> Unit
 ) {
-    var showDate by remember { mutableStateOf(false) }
-    var showTime by remember { mutableStateOf(false) }
+    var showDateTime by remember { mutableStateOf(false) }
     var bookExpanded by remember { mutableStateOf(false) }
     var itemCatExpanded by remember { mutableStateOf(false) }
     val autoSaveAttachment by vm.autoSaveScanAttachment.collectAsState()
@@ -114,11 +115,13 @@ fun BillDraftEditor(
     )
 
     Text("分类", style = MaterialTheme.typography.labelLarge)
-    // 接收全屏分类选择页回传
-    LaunchedEffect(Unit) {
-        vm.catPick.collect { pick ->
+    // 接收全屏分类选择页回传（StateFlow：返回后仍在，取出后立即消费避免重复应用）
+    val catPick by vm.catPick.collectAsState()
+    LaunchedEffect(catPick) {
+        catPick?.let { pick ->
             draft.type = pick.type
             draft.catId = pick.catId
+            vm.consumeCatPick()
         }
     }
     val chosenCat = cats.firstOrNull { it.id == draft.catId }
@@ -171,13 +174,11 @@ fun BillDraftEditor(
         }
     }
 
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        FilledTonalButton(onClick = { showDate = true }, modifier = Modifier.weight(1f)) {
-            Text(SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(Date(draft.timestamp)))
-        }
-        FilledTonalButton(onClick = { showTime = true }, modifier = Modifier.weight(1f)) {
-            Text(SimpleDateFormat("HH:mm", Locale.CHINA).format(Date(draft.timestamp)))
-        }
+    // 日期时间：与「创建账单」页一致，单一入口打开完整选择器（日历+滚轮）
+    FilledTonalButton(onClick = { showDateTime = true }, modifier = Modifier.fillMaxWidth()) {
+        Icon(Icons.Filled.CalendarMonth, null, Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(Date(draft.timestamp)))
     }
 
     // ---- 同时记物（识图后可选，与手动记账页一致） ----
@@ -269,48 +270,14 @@ fun BillDraftEditor(
         modifier = Modifier.fillMaxWidth().height(52.dp)
     ) { Text("保存到账本") }
 
-    if (showDate) {
-        ChineseDatePickerDialog(
+    if (showDateTime) {
+        BillDateTimePickerDialog(
             initialMillis = draft.timestamp,
-            title = "选择账单日期",
-            onDismiss = { showDate = false },
+            onDismiss = { showDateTime = false },
             onConfirm = { picked ->
-                val old = Calendar.getInstance().apply { timeInMillis = draft.timestamp }
-                draft.timestamp = Calendar.getInstance().apply {
-                    timeInMillis = picked
-                    set(Calendar.HOUR_OF_DAY, old.get(Calendar.HOUR_OF_DAY))
-                    set(Calendar.MINUTE, old.get(Calendar.MINUTE))
-                    set(Calendar.SECOND, 0)
-                    set(Calendar.MILLISECOND, 0)
-                }.timeInMillis
-                showDate = false
+                draft.timestamp = picked   // 选择器已包含日期 + 时间
+                showDateTime = false
             }
-        )
-    }
-
-    if (showTime) {
-        val cal = Calendar.getInstance().apply { timeInMillis = draft.timestamp }
-        val timeState = rememberTimePickerState(
-            initialHour = cal.get(Calendar.HOUR_OF_DAY),
-            initialMinute = cal.get(Calendar.MINUTE),
-            is24Hour = true
-        )
-        AlertDialog(
-            onDismissRequest = { showTime = false },
-            title = { Text("选择时间") },
-            text = { Box(Modifier.fillMaxWidth(), Alignment.Center) { TimePicker(state = timeState) } },
-            confirmButton = {
-                TextButton(onClick = {
-                    draft.timestamp = Calendar.getInstance().apply {
-                        timeInMillis = draft.timestamp
-                        set(Calendar.HOUR_OF_DAY, timeState.hour)
-                        set(Calendar.MINUTE, timeState.minute)
-                        set(Calendar.SECOND, 0)
-                    }.timeInMillis
-                    showTime = false
-                }) { Text("确定") }
-            },
-            dismissButton = { TextButton(onClick = { showTime = false }) { Text("取消") } }
         )
     }
 }

@@ -50,6 +50,7 @@ fun ItemEditScreen(vm: AppViewModel, nav: NavHostController, id: Long, fromRecor
     var name by remember { mutableStateOf(existing?.name ?: sourceRecord?.note ?: "") }
     var selectedCat by remember { mutableLongStateOf(existing?.categoryId ?: 0L) }
     var imagePath by remember { mutableStateOf(existing?.imagePath ?: "") }
+    var zoomBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var price by remember { mutableStateOf(
         existing?.price?.takeIf { it > 0 }?.toString()
             ?: sourceRecord?.amount?.takeIf { it > 0 }?.toString() ?: ""
@@ -129,7 +130,8 @@ fun ItemEditScreen(vm: AppViewModel, nav: NavHostController, id: Long, fromRecor
                         if (bmp != null) {
                             Image(
                                 bmp.asImageBitmap(), null,
-                                Modifier.fillMaxWidth().height(160.dp).clip(RoundedCornerShape(12.dp)),
+                                Modifier.fillMaxWidth().height(160.dp).clip(RoundedCornerShape(12.dp))
+                                    .clickable { zoomBitmap = bmp },
                                 contentScale = ContentScale.Crop
                             )
                         }
@@ -376,6 +378,8 @@ fun ItemEditScreen(vm: AppViewModel, nav: NavHostController, id: Long, fromRecor
             confirmButton = { TextButton(onClick = { bookPicker = false }) { Text("关闭") } }
         )
     }
+
+    zoomBitmap?.let { FullScreenImageDialog(it, "物品图片", onDismiss = { zoomBitmap = null }) }
 }
 
 /** 分区标题：与物品详情页保持一致的加粗小标题。 */

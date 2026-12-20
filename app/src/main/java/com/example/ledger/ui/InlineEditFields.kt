@@ -129,6 +129,79 @@ fun InlineEditRow(
 }
 
 /**
+ * 备注专用行：左标签固定宽度竖排不压缩，右侧文字可换行、高度随内容自适应，
+ * 显示态与编辑态都可点击继续编辑；填写即保存。
+ * 用于账单编辑页，普通短字段仍用 InlineEditRow。
+ */
+@Composable
+fun NoteEditRow(
+    value: String,
+    modifier: Modifier = Modifier,
+    placeholder: String = "点击添加备注",
+    onSave: (String) -> Unit
+) {
+    var editing by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf(value) }
+    val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+
+    LaunchedEffect(editing) {
+        if (editing) {
+            draft = value
+            focusRequester.requestFocus()
+        }
+    }
+
+    Row(
+        modifier.fillMaxWidth().padding(vertical = 6.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        // 标签固定宽度，严禁用 weight——否则文字多时被挤成竖排
+        Text(
+            "备注", style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.outline,
+            modifier = Modifier.width(52.dp).padding(top = 4.dp)
+        )
+        if (editing) {
+            BasicTextField(
+                value = draft,
+                onValueChange = { new -> draft = new; onSave(new) },
+                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                    color = MaterialTheme.colorScheme.onSurface
+                ),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                modifier = Modifier
+                    .weight(1f)
+                    .focusRequester(focusRequester)
+                    .onFocusChanged { if (!it.isFocused) editing = false },
+                decorationBox = { inner ->
+                    Column {
+                        inner()
+                        if (draft.isBlank()) {
+                            Text(placeholder, style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.outline)
+                        }
+                    }
+                }
+            )
+        } else {
+            Text(
+                if (value.isBlank()) placeholder else value,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (value.isBlank()) MaterialTheme.colorScheme.outline
+                        else MaterialTheme.colorScheme.onSurface,
+                softWrap = true,   // 全部文字换行显示，不截断
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable { editing = true }
+                    .padding(top = 4.dp)
+            )
+        }
+    }
+}
+
+/**
  * 紧凑行内输入框：固定 38dp 高，避免 Material3 OutlinedTextField 默认 56dp 造成行高过大。
  * 用 BasicTextField 自绘边框，不会被裁剪成只有左右两条蓝线。
  */

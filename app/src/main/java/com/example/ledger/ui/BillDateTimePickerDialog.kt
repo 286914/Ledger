@@ -285,7 +285,8 @@ private fun PickerCalendarGrid(
 
 /**
  * 紧凑时间滚轮：选中项黑色大字、上下灰色小字渐隐，无高亮条。
- * 拖动连续跟手 + 松手惯性滚动（轻扫可跨多格），点击任意行直接选中。
+ * 稳定跟手：拖动只更新本地位置，松手吸附到最近一格后一次性回传；
+ * 点击任意行直达。刻意去掉大惯性，避免轻扫飞出多格导致「调到想要的数全看运气」。
  */
 @Composable
 private fun TimeWheelColumn(
@@ -301,54 +302,37 @@ private fun TimeWheelColumn(
     val rowHpx = with(density) { rowHeight.toPx() }
     val scope = rememberCoroutineScope()
     var pos by remember { mutableFloatStateOf(items.indexOf(selected).coerceAtLeast(0).toFloat()) }
-    var velocity by remember { mutableFloatStateOf(0f) }
-    var lastDragAt by remember { mutableLongStateOf(0L) }
     var settleJob by remember { mutableStateOf<Job?>(null) }
     val half = visibleRows / 2
 
-    fun commit(p: Float) {
-        val i = p.roundToInt().coerceIn(0, items.lastIndex)
-        if (items[i] != selected) onSelect(items[i])
+    // selected 由外部（吸附完成/点击）改变时，同步内部位置，避免显示与真实值错位
+    LaunchedEffect(selected) {
+        val target = items.indexOf(selected).coerceAtLeast(0).toFloat()
+        if (settleJob == null && kotlin.math.abs(pos - target) > 0.01f) pos = target
     }
 
     fun settleTo(targetIndex: Int) {
+        settleJob?.cancel()
         settleJob = scope.launch {
             val target = targetIndex.coerceIn(0, items.lastIndex).toFloat()
-            Animatable(pos).animateTo(target, spring()) {
-                pos = value
-                commit(value)
-            }
+            Animatable(pos).animateTo(target, spring()) { pos = value }
             pos = target
-            commit(target)
+            onSelect(items[targetIndex.coerceIn(0, items.lastIndex)])
             settleJob = null
         }
     }
 
     Box(
         modifier.height(rowHeight * visibleRows).clipToBounds()
-            .pointerInput(items) {
+            // 关键：key 用 Unit，不能用 items（每次重组新建 List 会取消正在进行的拖动手势）
+            .pointerInput(Unit) {
                 detectVerticalDragGestures(
-                    onDragStart = {
-                        settleJob?.cancel()
-                        settleJob = null
-                        velocity = 0f
-                        lastDragAt = System.currentTimeMillis()
-                    },
-                    onDragEnd = {
-                        // 速度换算成额外滚动行数（px/ms → 行），轻扫即可跨多格
-                        val flingRows = (-velocity * 220f / rowHpx)
-                            .coerceIn(-30f, 30f)
-                        settleTo((pos + flingRows).roundToInt())
-                    },
-                    onDragCancel = { settleJob?.cancel(); settleJob = null; settleTo(pos.roundToInt()) }
+                    onDragStart = { settleJob?.cancel(); settleJob = null },
+                    onDragEnd = { settleTo(pos.roundToInt()) },
+                    onDragCancel = { settleTo(pos.roundToInt()) }
                 ) { _, dy ->
+                    // 拖动只更新本地位置；不每帧 onSelect，避免父重组打断手势
                     pos = (pos - dy / rowHpx).coerceIn(0f, items.lastIndex.toFloat())
-                    val now = System.currentTimeMillis()
-                    val dt = (now - lastDragAt).coerceAtLeast(8L)
-                    lastDragAt = now
-                    val v = dy * 1000f / dt
-                    velocity = velocity * 0.6f + v * 0.4f
-                    commit(pos)
                 }
             },
         contentAlignment = Alignment.Center

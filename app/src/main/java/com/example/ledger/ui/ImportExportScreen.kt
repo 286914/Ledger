@@ -403,30 +403,42 @@ fun ImportBillsScreen(vm: AppViewModel, nav: NavHostController) {
         return name.ifBlank { "导入文件" }
     }
 
+    // 解析 uri 为账单预览：文件选择器与外部「用本应用打开」共用
+    suspend fun parseImportUri(uri: android.net.Uri) {
+        busy = true; resultText = null
+        importFileName = displayName(uri)
+        val bytes = withContext(Dispatchers.IO) {
+            runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+        }
+        if (bytes == null) { busy = false; resultText = "❌ 文件无法读取"; return }
+        val isXlsx = bytes.size >= 2 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()
+        val parsed = runCatching {
+            if (isXlsx) vm.previewUniversalExcel(bytes)
+            else vm.previewUniversal(String(bytes, Charsets.UTF_8).removePrefix("\uFEFF"))
+        }.getOrNull()
+        busy = false
+        if (parsed == null) {
+            resultText = "❌ 文件解析失败，请确认是有效的 CSV 或 Excel 文件"
+        } else if (parsed.records.isEmpty()) {
+            resultText = "❌ 未识别到有效账单，请确认表头含「时间/日期」和「金额」列"
+        } else {
+            pendingPreview = parsed
+        }
+    }
+
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            busy = true; resultText = null
-            importFileName = displayName(uri)
-            val bytes = withContext(Dispatchers.IO) {
-                runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
-            }
-            if (bytes == null) { busy = false; resultText = "❌ 文件无法读取"; return@launch }
-            val isXlsx = bytes.size >= 2 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()
-            val parsed = runCatching {
-                if (isXlsx) vm.previewUniversalExcel(bytes)
-                else vm.previewUniversal(String(bytes, Charsets.UTF_8).removePrefix("\uFEFF"))
-            }.getOrNull()
-            busy = false
-            if (parsed == null) {
-                resultText = "❌ 文件解析失败，请确认是有效的 CSV 或 Excel 文件"
-            } else if (parsed.records.isEmpty()) {
-                resultText = "❌ 未识别到有效账单，请确认表头含「时间/日期」和「金额」列"
-            } else {
-                pendingPreview = parsed
-            }
+        scope.launch { parseImportUri(uri) }
+    }
+
+    // 文件管理器打开 CSV/Excel：自动解析一次并消费，避免旋转/重组重复触发
+    val externalImportUri by vm.externalImportUri.collectAsState()
+    LaunchedEffect(externalImportUri) {
+        externalImportUri?.let { uri ->
+            parseImportUri(uri)
+            vm.clearExternalImport()
         }
     }
 

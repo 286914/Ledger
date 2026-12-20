@@ -71,6 +71,7 @@ fun RecordScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
     var source by remember { mutableIntStateOf(existing?.source ?: RecordSource.MANUAL) }
     var showDate by remember { mutableStateOf(false) }
     var bookPicker by remember { mutableStateOf(false) }
+    var zoomBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     // 就地新增分类：0=一级，其他=对应一级的 id；null=关闭
     var quickAddParent by remember { mutableStateOf<Long?>(null) }
 
@@ -335,7 +336,7 @@ fun RecordScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
                     }
                     HorizontalDivider(Modifier.padding(vertical = 6.dp),
                         color = MaterialTheme.colorScheme.outline.copy(0.12f))
-                    InlineEditRow("备注", note, placeholder = "点击添加备注",
+                    NoteEditRow(note, placeholder = "点击添加备注",
                         onSave = { note = it })
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         InfoChip(Icons.Filled.CalendarMonth,
@@ -354,33 +355,42 @@ fun RecordScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
                 }
             }
 
-            // 附件预览（编辑已有账单）
+            // 附件预览（编辑已有账单）：缩略图横向排列，点击放大，右上角删除
             if (attachments.isNotEmpty() || pendingUri != null) {
                 WhiteCard(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
                     Column(Modifier.padding(12.dp)) {
-                        attachments.forEach { a ->
-                            val file = File(a.filePath)
-                            if (file.exists()) {
-                                val bmp = remember(a.filePath) {
-                                    runCatching { BitmapFactory.decodeFile(a.filePath) }.getOrNull()
-                                }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (bmp != null) {
-                                        Image(bmp.asImageBitmap(), null,
-                                            Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)),
-                                            contentScale = ContentScale.Crop)
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            attachments.forEach { a ->
+                                val file = File(a.filePath)
+                                if (file.exists()) {
+                                    val bmp = remember(a.filePath) {
+                                        runCatching { BitmapFactory.decodeFile(a.filePath) }.getOrNull()
                                     }
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(file.name, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
-                                    IconButton(onClick = { scope.launch { vm.deleteAttachment(a) } }) {
-                                        Icon(Icons.Filled.Delete, "删除附件")
+                                    if (bmp != null) {
+                                        Box(Modifier.size(64.dp)) {
+                                            Image(bmp.asImageBitmap(), null,
+                                                Modifier.size(64.dp).clip(RoundedCornerShape(8.dp))
+                                                    .clickable { zoomBitmap = bmp },
+                                                contentScale = ContentScale.Crop)
+                                            IconButton(
+                                                onClick = { scope.launch { vm.deleteAttachment(a) } },
+                                                modifier = Modifier.align(Alignment.TopEnd).size(22.dp)
+                                            ) {
+                                                Icon(Icons.Filled.Delete, "删除附件",
+                                                    Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                         if (pendingUri != null) {
                             Text("将随账单保存 1 张图片", style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary)
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(top = 6.dp))
                         }
                     }
                 }
@@ -486,6 +496,8 @@ fun RecordScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
             }
         )
     }
+
+    zoomBitmap?.let { FullScreenImageDialog(it, "账单附件", onDismiss = { zoomBitmap = null }) }
 }
 
 private fun fmtAmount(v: Double): String =

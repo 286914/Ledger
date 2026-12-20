@@ -236,7 +236,8 @@ fun WheelColumn(
     Box(
         modifier
             .height(rowH * visibleRows)
-            .pointerInput(items) {
+            // 用稳定 key：items 由 remember 持有本就稳定，但显式 Unit 避免调用方传入新建 List 时中断手势
+            .pointerInput(Unit) {
                 detectVerticalDragGestures(
                     onDragEnd = {
                         // 松手后把剩余偏移吸附回 0（最多半格）

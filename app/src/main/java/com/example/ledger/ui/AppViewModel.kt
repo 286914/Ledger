@@ -107,10 +107,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val appPrefs = AppPrefs(app)
 
     // ---------- 全屏分类选择页回传（type + 分类id）----------
+    // 用 StateFlow 而非 SharedFlow：跳转全屏分类页时调用方订阅会销毁，
+    // SharedFlow 无 replay 导致 emit 时无人订阅、结果丢失（分类改不了）。
+    // StateFlow 会保留最近一次选择，返回后 collect 立即拿到并消费。
     data class CatPick(val type: Int, val catId: Long)
-    private val _catPick = MutableSharedFlow<CatPick>(extraBufferCapacity = 1)
-    val catPick: SharedFlow<CatPick> = _catPick.asSharedFlow()
-    fun submitCatPick(type: Int, catId: Long) { _catPick.tryEmit(CatPick(type, catId)) }
+    private val _catPick = MutableStateFlow<CatPick?>(null)
+    val catPick: StateFlow<CatPick?> = _catPick.asStateFlow()
+    fun submitCatPick(type: Int, catId: Long) { _catPick.value = CatPick(type, catId) }
+    fun consumeCatPick() { _catPick.value = null }
 
     // ---------- 全局开关 ----------
     private val _autoSaveScanAttachment = MutableStateFlow(appPrefs.autoSaveScanAttachment())
@@ -815,6 +819,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun submitExternalImage(uri: android.net.Uri) { _externalImageUri.value = uri }
     fun clearExternalImage() { _externalImageUri.value = null }
+
+    // ---------- 外部文件管理器打开 CSV/Excel 时传入的账单文件 ----------
+    private val _externalImportUri = MutableStateFlow<android.net.Uri?>(null)
+    val externalImportUri: StateFlow<android.net.Uri?> = _externalImportUri.asStateFlow()
+    fun submitExternalImport(uri: android.net.Uri) { _externalImportUri.value = uri }
+    fun clearExternalImport() { _externalImportUri.value = null }
 
     /** 保存 Bitmap 到附件目录（识图时直接把已解码的图存下来，省一次解码） */
     suspend fun saveBitmapAttachment(bitmap: Bitmap): String? = withContext(Dispatchers.IO) {
