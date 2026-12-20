@@ -2,6 +2,7 @@ package com.example.ledger.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -110,5 +111,47 @@ fun WhiteCard(
         shadowElevation = 0.dp
     ) {
         Column(content = content)
+    }
+}
+
+/**
+ * 统一的支出 / 收入切换：白色圆弧小卡片内嵌药丸选中态，
+ * 与「创建账单」页顶部风格保持一致。0=支出 1=收入。
+ */
+@Composable
+fun ExpenseIncomeSwitch(
+    type: Int,
+    onChange: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    WhiteCard(modifier) {
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            modifier = Modifier.fillMaxWidth().padding(4.dp)
+        ) {
+            Row {
+                listOf(0 to "支出", 1 to "收入").forEach { (t, label) ->
+                    val on = type == t
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(50))
+                            .background(if (on) LedgerGreen else Color.Transparent)
+                            .clickable { onChange(t) }
+                            .padding(vertical = 10.dp),
+                        Alignment.Center
+                    ) {
+                        Text(
+                            label,
+                            maxLines = 1,
+                            softWrap = false,
+                            color = if (on) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = if (on) FontWeight.Bold else FontWeight.Normal
+                        )
+                    }
+                }
+            }
+        }
     }
 }

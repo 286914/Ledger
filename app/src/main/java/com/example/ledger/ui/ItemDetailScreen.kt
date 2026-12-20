@@ -2,6 +2,7 @@ package com.example.ledger.ui
 
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
@@ -24,6 +25,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -57,8 +59,13 @@ fun ItemDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
     val cats by vm.itemCategories.collectAsState()
     val soonDays by vm.expirySoonDays.collectAsState()
     val item = remember(id, allItems) { allItems.find { it.id == id } }
+    val context = LocalContext.current
     val dateFmt = remember { SimpleDateFormat("yyyy年M月d日", Locale.CHINA) }
     val scope = rememberCoroutineScope()
+
+    // 草稿：编辑先落到本地 draft，点右上角「确认」才一次性保存全部修改
+    var draft by remember(id) { mutableStateOf(item) }
+    LaunchedEffect(item) { if (draft == null && item != null) draft = item }
 
     // 日期弹窗状态用 rememberSaveable，避免横竖屏/进程重建后弹窗消失但状态丢失。
     var showDate by rememberSaveable { mutableStateOf(false) }
@@ -68,9 +75,28 @@ fun ItemDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
     var pendingDelete by remember { mutableStateOf(false) }
     var zoomBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
 
+    // 确认保存：一次性落库草稿，并同步账单 <-> 物品双向关联
+    fun confirmSave() {
+        val d = draft ?: return
+        val oldRid = item?.recordId ?: 0L
+        val newRid = d.recordId
+        vm.saveItem(d)
+        if (newRid != 0L) {
+            allRecords.firstOrNull { it.id == newRid }?.let { r ->
+                if (r.itemId != d.id) vm.updateRecord(r.copy(itemId = d.id))
+            }
+        }
+        if (oldRid != 0L && oldRid != newRid) {
+            allRecords.firstOrNull { it.id == oldRid }?.let { r ->
+                if (r.itemId == d.id) vm.updateRecord(r.copy(itemId = 0L))
+            }
+        }
+        Toast.makeText(context, "已保存修改", Toast.LENGTH_SHORT).show()
+    }
+
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-        if (uri != null && item != null) {
-            scope.launch { vm.saveItemImage(uri)?.let { p -> vm.saveItem(item.copy(imagePath = p)) } }
+        if (uri != null) {
+            scope.launch { vm.saveItemImage(uri)?.let { p -> draft = draft?.copy(imagePath = p) } }
         }
     }
 
@@ -83,22 +109,22 @@ fun ItemDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
                 }
             },
             actions = {
-                IconButton(onClick = { nav.navigate("itemEdit/$id") }) {
-                    Icon(Icons.Filled.Edit, "完整编辑")
-                }
                 IconButton(onClick = { pendingDelete = true }) {
                     Icon(Icons.Filled.Delete, "删除")
+                }
+                IconButton(onClick = { confirmSave() }) {
+                    Icon(Icons.Filled.Check, "确认保存", tint = MaterialTheme.colorScheme.primary)
                 }
             }
         )
     }) { pad ->
-        if (item == null) {
+        val cur = draft ?: item
+        if (cur == null) {
             Box(Modifier.fillMaxSize().padding(pad), Alignment.Center) {
                 Text("物品不存在或已删除", color = MaterialTheme.colorScheme.outline)
             }
             return@Scaffold
         }
-        val cur = item
         val cat = itemCatMap[cur.categoryId]
         val bookName = books.firstOrNull { it.id == cur.bookId }?.name ?: "日常账本"
         val linkedRecord = allRecords.firstOrNull { it.id == cur.recordId }
@@ -108,8 +134,9 @@ fun ItemDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
             else -> Color(0xFF43A047) // 使用中：绿色胶囊（呼应参考图）
         }
 
+        // 所有编辑先改本地草稿，不立即落库；点确认才统一保存
         fun update(transform: (ItemEntity) -> ItemEntity) {
-            vm.saveItem(transform(cur))
+            draft = draft?.let(transform)
         }
 
         Column(
@@ -120,17 +147,24 @@ fun ItemDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
             // ===== 卡片1：主图 + 名称 + 价格 =====
             WhiteCard {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    DetailEditableRow(
+                    MultilineEditRow(
                         label = "物品名称",
                         value = cur.name,
                         placeholder = "点击填写名称",
                         valueStyle = MaterialTheme.typography.titleMedium,
                         valueBold = true,
-                        leadingImage = cur.imagePath,
-                        onImageClick = {
-                            if (File(cur.imagePath).exists()) {
-                                runCatching { BitmapFactory.decodeFile(cur.imagePath) }.getOrNull()
-                                    ?.let { zoomBitmap = it }
+                        leadingContent = {
+                            if (cur.imagePath.isNotBlank() && File(cur.imagePath).exists()) {
+                                val bmp = remember(cur.imagePath) {
+                                    runCatching { BitmapFactory.decodeFile(cur.imagePath) }.getOrNull()
+                                }
+                                if (bmp != null) {
+                                    Image(bmp.asImageBitmap(), null,
+                                        Modifier.size(46.dp).clip(RoundedCornerShape(8.dp))
+                                            .padding(end = 8.dp)
+                                            .clickable { zoomBitmap = bmp },
+                                        contentScale = ContentScale.Crop)
+                                }
                             }
                         },
                         onSave = { v -> update { it.copy(name = v.trim()) } }
@@ -181,7 +215,8 @@ fun ItemDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
                     DetailEditableRow("数量", if (cur.quantity > 0) "${cur.quantity}" else "",
                         "点击添加", numeric = true, intOnly = true,
                         onSave = { v -> update { it.copy(quantity = v.toIntOrNull()?.coerceAtLeast(1) ?: 1) } })
-                    DetailEditableRow("备注说明", cur.note, "请输入备注",
+                    MultilineEditRow("备注说明", cur.note,
+                        placeholder = "请输入备注",
                         onSave = { v -> update { it.copy(note = v.trim()) } })
                     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("所属账本", style = MaterialTheme.typography.bodyMedium,
@@ -304,20 +339,20 @@ fun ItemDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
     }
 
     // 购买日期选择（中文日历，修正中文星期缩写与 UTC 日期偏移问题）
-    if (showDate && item != null) {
+    if (showDate && draft != null) {
         DateWheelDialog(
-            initialMillis = item.purchaseDate,
+            initialMillis = draft!!.purchaseDate,
             title = "选择购买日期",
             onDismiss = { showDate = false },
             onConfirm = { picked ->
-                vm.saveItem(item.copy(purchaseDate = picked))
+                draft = draft?.copy(purchaseDate = picked)
                 showDate = false
             }
         )
     }
 
     // 分类选择
-    if (catPicker && item != null) {
+    if (catPicker && draft != null) {
         val parents = cats.filter { it.parentId == 0L }
         AlertDialog(
             onDismissRequest = { catPicker = false },
@@ -327,12 +362,12 @@ fun ItemDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
                     parents.forEach { p ->
                         Text(p.icon + " " + p.name, style = MaterialTheme.typography.titleSmall,
                             modifier = Modifier.padding(vertical = 6.dp).clickable {
-                                vm.saveItem(item.copy(categoryId = p.id)); catPicker = false
+                                draft = draft?.copy(categoryId = p.id); catPicker = false
                             })
                         cats.filter { it.parentId == p.id }.forEach { c ->
                             Text("    ${c.icon} ${c.name}", style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.padding(vertical = 4.dp).clickable {
-                                    vm.saveItem(item.copy(categoryId = c.id)); catPicker = false
+                                    draft = draft?.copy(categoryId = c.id); catPicker = false
                                 })
                         }
                     }
@@ -343,7 +378,7 @@ fun ItemDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
     }
 
     // 状态选择
-    if (statusPicker && item != null) {
+    if (statusPicker && draft != null) {
         AlertDialog(
             onDismissRequest = { statusPicker = false },
             title = { Text("物品状态") },
@@ -351,7 +386,7 @@ fun ItemDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
                 Column {
                     listOf(ItemStatus.IN_USE, ItemStatus.IDLE, ItemStatus.DISPOSED).forEach { s ->
                         Row(Modifier.fillMaxWidth().height(48.dp).clickable {
-                            vm.saveItem(item.copy(status = s)); statusPicker = false
+                            draft = draft?.copy(status = s); statusPicker = false
                         }, verticalAlignment = Alignment.CenterVertically) {
                             Text(ItemStatus.label(s), style = MaterialTheme.typography.bodyLarge)
                         }
@@ -362,8 +397,8 @@ fun ItemDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
         )
     }
 
-    // 关联账单选择
-    if (linkPicker && item != null) {
+    // 关联账单选择（只改草稿，确认时统一同步）
+    if (linkPicker && draft != null) {
         AlertDialog(
             onDismissRequest = { linkPicker = false },
             title = { Text("关联账单") },
@@ -374,7 +409,7 @@ fun ItemDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
                         color = MaterialTheme.colorScheme.outline)
                     // 解除关联
                     Row(Modifier.fillMaxWidth().height(52.dp).clickable {
-                        vm.linkItemToRecord(item.id, 0L); linkPicker = false
+                        draft = draft?.copy(recordId = 0L); linkPicker = false
                     }, verticalAlignment = Alignment.CenterVertically) {
                         Text("无 · 解除关联", style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.error)
@@ -383,7 +418,7 @@ fun ItemDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
                     allRecords.take(50).forEach { r: RecordEntity ->
                         val catName = categoryMap[r.categoryId]?.name ?: "账单"
                         Row(Modifier.fillMaxWidth().height(52.dp).clickable {
-                            vm.linkItemToRecord(item.id, r.id); linkPicker = false
+                            draft = draft?.copy(recordId = r.id); linkPicker = false
                         }, verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text("$catName ${if (r.note.isNotBlank()) "· ${r.note}" else ""}",

@@ -127,43 +127,41 @@ fun ScanReceiptScreen(vm: AppViewModel, nav: NavHostController) {
                     )
                 }
             }
-            Text(
-                "拍下小票或支付截图，自动识别金额、商户和分类。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            // 自动保存原图到附件的开关，与 AI 识别设置页共用同一份状态
-            Surface(
-                Modifier.fillMaxWidth(),
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                shape = MaterialTheme.shapes.medium
-            ) {
-                Row(
-                    Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
-                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("自动保存原图到附件", style = MaterialTheme.typography.bodyMedium)
-                        Text("关闭后保存账单不会附带这张图片",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Switch(
-                        checked = autoSaveAttachment,
-                        onCheckedChange = { vm.setAutoSaveScanAttachment(it) }
+            WhiteCard {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        "拍下小票或支付截图，自动识别金额、商户和分类。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                }
-            }
 
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(onClick = { startCamera() }, enabled = !busy, modifier = Modifier.weight(1f)) {
-                    Icon(Icons.Filled.PhotoCamera, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp)); Text("拍照识别")
-                }
-                OutlinedButton(onClick = { pickImage.launch("image/*") }, enabled = !busy, modifier = Modifier.weight(1f)) {
-                    Icon(Icons.Filled.Image, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp)); Text("从相册选")
+                    // 自动保存原图到附件的开关，与 AI 识别设置页共用同一份状态
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("自动保存原图到附件", style = MaterialTheme.typography.bodyMedium)
+                            Text("关闭后保存账单不会附带这张图片",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = autoSaveAttachment,
+                            onCheckedChange = { vm.setAutoSaveScanAttachment(it) }
+                        )
+                    }
+
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Button(onClick = { startCamera() }, enabled = !busy, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Filled.PhotoCamera, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp)); Text("拍照识别")
+                        }
+                        OutlinedButton(onClick = { pickImage.launch("image/*") }, enabled = !busy, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Filled.Image, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp)); Text("从相册选")
+                        }
+                    }
                 }
             }
 
@@ -174,10 +172,11 @@ fun ScanReceiptScreen(vm: AppViewModel, nav: NavHostController) {
             }
 
             preview?.let { bmp ->
-                Card(
+                Surface(
                     Modifier.fillMaxWidth().height(200.dp)
                         .clickable { zoomBitmap = bmp },
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface
                 ) {
                     Image(bmp.asImageBitmap(), null, Modifier.fillMaxWidth(), contentScale = ContentScale.Crop)
                 }

@@ -142,12 +142,14 @@ fun NoteEditRow(
 ) {
     var editing by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf(value) }
+    var focusedOnce by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
 
     LaunchedEffect(editing) {
         if (editing) {
             draft = value
+            focusedOnce = false
             focusRequester.requestFocus()
         }
     }
@@ -174,7 +176,10 @@ fun NoteEditRow(
                 modifier = Modifier
                     .weight(1f)
                     .focusRequester(focusRequester)
-                    .onFocusChanged { if (!it.isFocused) editing = false },
+                    .onFocusChanged { focused ->
+                        if (focused.isFocused) focusedOnce = true
+                        else if (focusedOnce) editing = false
+                    },
                 decorationBox = { inner ->
                     Column {
                         inner()
@@ -189,6 +194,93 @@ fun NoteEditRow(
             Text(
                 if (value.isBlank()) placeholder else value,
                 style = MaterialTheme.typography.bodyMedium,
+                color = if (value.isBlank()) MaterialTheme.colorScheme.outline
+                        else MaterialTheme.colorScheme.onSurface,
+                softWrap = true,   // 全部文字换行显示，不截断
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable { editing = true }
+                    .padding(top = 4.dp)
+            )
+        }
+    }
+}
+
+/**
+ * 通用多行自适应行内编辑：左标签固定宽度不被压缩，右侧值区可自动换行、高度随文字增减。
+ * 显示态与编辑态都可点击继续编辑；填写即保存。
+ * 用于物品名称 / 物品备注等可能很长的字段。
+ * leadingContent 可放缩略图等前置内容（如物品详情名称行的图片）。
+ */
+@Composable
+fun MultilineEditRow(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    placeholder: String = "点击添加",
+    displayText: String = "",
+    valueStyle: TextStyle = MaterialTheme.typography.bodyMedium,
+    valueBold: Boolean = false,
+    labelWidth: androidx.compose.ui.unit.Dp = 72.dp,
+    leadingContent: (@Composable () -> Unit)? = null,
+    onSave: (String) -> Unit
+) {
+    var editing by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf(value) }
+    var focusedOnce by remember { mutableStateOf(false) }
+    val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+
+    LaunchedEffect(editing) {
+        if (editing) {
+            draft = value
+            focusedOnce = false
+            focusRequester.requestFocus()
+        }
+    }
+
+    Row(
+        modifier.fillMaxWidth().padding(vertical = 6.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        if (leadingContent != null) leadingContent()
+        // 标签固定宽度，严禁用 weight——否则文字多时被挤成竖排
+        Text(
+            label, style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.outline,
+            modifier = Modifier.width(labelWidth).padding(top = 4.dp)
+        )
+        if (editing) {
+            BasicTextField(
+                value = draft,
+                onValueChange = { new -> draft = new; onSave(new) },
+                textStyle = valueStyle.copy(color = MaterialTheme.colorScheme.onSurface),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                modifier = Modifier
+                    .weight(1f)
+                    .focusRequester(focusRequester)
+                    .onFocusChanged { focused ->
+                        if (focused.isFocused) focusedOnce = true
+                        else if (focusedOnce) editing = false
+                    },
+                decorationBox = { inner ->
+                    Column {
+                        inner()
+                        if (draft.isBlank()) {
+                            Text(placeholder, style = valueStyle,
+                                color = MaterialTheme.colorScheme.outline)
+                        }
+                    }
+                }
+            )
+        } else {
+            Text(
+                if (value.isBlank()) placeholder
+                else if (displayText.isNotBlank()) displayText
+                else value,
+                style = valueStyle,
+                fontWeight = if (valueBold) FontWeight.Bold else FontWeight.Normal,
                 color = if (value.isBlank()) MaterialTheme.colorScheme.outline
                         else MaterialTheme.colorScheme.onSurface,
                 softWrap = true,   // 全部文字换行显示，不截断

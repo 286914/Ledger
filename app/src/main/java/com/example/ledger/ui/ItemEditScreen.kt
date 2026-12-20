@@ -153,7 +153,7 @@ fun ItemEditScreen(vm: AppViewModel, nav: NavHostController, id: Long, fromRecor
                         }
                     }
                     HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                    InlineEditRow(
+                    MultilineEditRow(
                         label = "物品名称",
                         value = name,
                         placeholder = "点击填写名称",
@@ -252,7 +252,7 @@ fun ItemEditScreen(vm: AppViewModel, nav: NavHostController, id: Long, fromRecor
                         placeholder = "点击添加", onSave = { location = it.trim() })
                     InlineActionRow("物品状态", value = ItemStatus.label(status),
                         onClick = { statusPicker = true })
-                    InlineEditRow("备注说明", value = note,
+                    MultilineEditRow("备注说明", value = note,
                         placeholder = "请输入备注", onSave = { note = it.trim() })
                     InlineActionRow("所属账本", value = bookName,
                         onClick = { bookPicker = true })

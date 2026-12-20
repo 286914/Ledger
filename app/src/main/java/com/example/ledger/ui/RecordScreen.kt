@@ -112,8 +112,9 @@ fun RecordScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
         }
     }
 
-    // 附件
-    val attachments by vm.attachmentsFor(id).collectAsState()
+    // 附件：缓存 flow 实例，避免重组时重新订阅空 flow 导致缩略图闪动
+    val attachmentsFlow = remember(id) { vm.attachmentsFor(id) }
+    val attachments by attachmentsFlow.collectAsState()
     var pendingUri by remember { mutableStateOf<Uri?>(null) }
     val pickAttachment = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { u ->
         if (u != null) {

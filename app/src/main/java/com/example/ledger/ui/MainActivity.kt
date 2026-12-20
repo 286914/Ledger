@@ -252,6 +252,7 @@ fun LedgerApp(vm: AppViewModel = viewModel()) {
                     )
                 }
                 composable("settings") { SettingsScreen(vm, nav, themeMode) { setTheme(it) } }
+                composable("update") { UpdateScreen(nav) }
                 composable("categories") { CategoryScreen(vm, nav) }
                 composable("attachmentManage") { AttachmentManageScreen(vm, nav) }
                 composable("bookManage") { BookManageScreen(vm, nav) }

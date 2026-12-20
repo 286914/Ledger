@@ -63,16 +63,17 @@ object VisionClient {
 JSON 字段如下：
 {
   "type": "expense 或 income（支出=expense，收入=income）",
-  "amount": 数字（只填金额数值，如 68.5；识别不出填 null）,
+  "amount": 数字（只填实际支付/到账金额的数值，如 68.5；识别不出填 null）,
   "merchant": "商户名称或交易对象，尽量简短",
   "category": "只能从本地分类里选一个名称，有贴切的二级分类时优先填二级分类名。${categoryHint(cats)}",
-  "date": "交易日期，格式 yyyy-MM-dd；识别不出填 null",
-  "time": "交易的具体时分，格式 HH:mm（24小时制，如 14:30、09:05）；小票/截图上若有交易时刻务必提取，识别不出填 null"
+  "date": "付款/支付日期，格式 yyyy-MM-dd；识别不出填 null",
+  "time": "付款/支付的具体时分，格式 HH:mm（24小时制，如 14:30、09:05）；识别不出填 null"
 }
 
 注意：
-- 金额取实际支付/到账金额，不要填找零、折扣前的价格。
-- 时间务必单独提取图片上显示的交易时刻（如「14:30:25」取「14:30」，「下午2:30」取「14:30」），精确到分钟，不要只给日期。
+- 金额取实际支付/到账金额，不要填找零、折扣前的价格。支付宝/微信账单详情页顶部的大号金额（即使带 ¥ 符号或负号如 -68.50、¥128.00）就是实际支付金额，务必提取其正数数值，不要填余额、订单号或其它小字数字。
+- 时间一律取【付款时间/支付时间】，不要用【下单时间】【创建时间】【订单时间】【交易创建时间】。支付宝/微信账单详情常同时列出「付款时间」和「下单时间」，必须取「付款时间」那一行的日期与时刻。
+- 时刻要精确到分钟（如「14:30:25」取「14:30」，「下午2:30」取「14:30」），与上面的付款日期一起填入 date 和 time。
 - 只输出 JSON 对象本身。
 """.trimIndent()
 
@@ -84,17 +85,18 @@ JSON 字段如下：
 JSON 字段如下：
 {
   "type": "expense 或 income（支出=expense，收入=income）",
-  "amount": 数字（只填金额数值，如 68.5；识别不出填 null）,
+  "amount": 数字（只填实际支付/到账金额的数值，如 68.5；识别不出填 null）,
   "merchant": "商户名称或交易对象，尽量简短",
   "category": "只能从本地分类里选一个名称，有贴切的二级分类时优先填二级分类名。${categoryHint(cats)}",
-  "date": "交易日期，格式 yyyy-MM-dd；识别不出填 null",
-  "time": "交易的具体时分，格式 HH:mm（24小时制，如 14:30、09:05）；文字里若有时刻务必提取，识别不出填 null"
+  "date": "付款/支付日期，格式 yyyy-MM-dd；识别不出填 null",
+  "time": "付款/支付的具体时分，格式 HH:mm（24小时制，如 14:30、09:05）；识别不出填 null"
 }
 
 注意：
-- 金额取实际支付/到账金额，不要填找零、折扣前的价格。
+- 金额取实际支付/到账金额，不要填找零、折扣前的价格。支付宝/微信账单里的金额（即使带 ¥ 符号或负号如 -68.50、¥128.00）就是实际支付金额，务必提取其正数数值，不要填余额、订单号或其它数字。
 - "昨天""今天"等相对日期请按当前日期换算成具体 yyyy-MM-dd。
-- 时间务必单独提取文字里出现的时刻（如「下午2点30分」取「14:30」，「14:30:25」取「14:30」），精确到分钟。
+- 时间一律取【付款时间/支付时间】，不要用【下单时间】【创建时间】【订单时间】；若文字同时出现多个时间，优先取带「付款/支付/已支付」字样的那个。
+- 时刻精确到分钟（如「下午2点30分」取「14:30」，「14:30:25」取「14:30」），与付款日期一起填入 date 和 time。
 - 只输出 JSON 对象本身。
 
 账单描述：$text
@@ -257,13 +259,8 @@ JSON 字段如下：
             "income", "收入" -> 1
             else -> 0
         }
-        val amount = runCatching {
-            when (val a = obj.get("amount")) {
-                is Number -> a.toDouble()
-                is String -> a.replace("¥", "").replace(",", "").trim().toDoubleOrNull()
-                else -> null
-            }
-        }.getOrNull()?.takeIf { it > 0 && it < 1_000_000_000 }
+        val amount = runCatching { parseAmount(obj.get("amount")) }
+            .getOrNull()?.takeIf { it > 0 && it < 1_000_000_000 }
 
         val dateMillis = parseDateTime(obj.optString("date", ""), obj.optString("time", ""))
 
@@ -274,6 +271,27 @@ JSON 字段如下：
             categoryName = obj.optString("category", "").take(20),
             dateMillis = dateMillis
         )
+    }
+
+    /**
+     * 解析模型返回的金额，兼容数字与各种字符串写法：
+     * -68.50 / ¥128.00 / ￥1,234.5 / 支出¥68.5 / 68.5元 / 68.5 等。
+     * 负号一律取绝对值（支付宝支出金额常带负号）。
+     */
+    private fun parseAmount(value: Any?): Double? {
+        if (value == null) return null
+        if (value is Number) return value.toDouble().let { if (it < 0) kotlin.math.abs(it) else it }
+        val raw = value.toString().trim()
+        if (raw.isEmpty()) return null
+        // 全角符号归一、去币种符号/千分位/空格/中文单位
+        val cleaned = raw
+            .replace('￥', '¥').replace('－', '-').replace('。', '.')
+            .replace("¥", "").replace("元", "").replace(",", "").replace("，", "")
+            .replace(" ", "").replace("支出", "").replace("收入", "")
+            .replace("支付", "").replace("付款", "")
+        val match = Regex("-?\\d+(?:\\.\\d+)?").find(cleaned) ?: return null
+        val v = match.value.toDoubleOrNull() ?: return null
+        return if (v < 0) kotlin.math.abs(v) else v
     }
 
     /** 解析模型返回的时间为 HH:mm（24 小时制）；兼容 14:30:25 / 9:05 / 下午2:30 / 14点30分 等写法 */

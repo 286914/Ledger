@@ -114,16 +114,19 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController, themeMode: Int, onT
                 }
             }
 
-            Text(
-                "v0.0.1-rc2 · 识别记账日期时间统一为完整选择器、分类可修改；时间滚轮精确跟手；单实例避免双开；支持用本应用打开 CSV/Excel；图片点击放大；备注多行自适应。\n" +
-                "v0.0.1-rc1 · 首个预发行版本：账单与记物双模块、AI 识图、附件管理、本地备份与 WebDAV 云同步、本地 MCP 服务。\n" +
-                "v2.17.0 · 设置新增「附件管理」：识物/账单图片分模块查看、预览与清理孤儿图片；移除记物多选导出。\n" +
-                "v2.16.3 · 记物多选新增统计与导出（选中物品备份），功能按钮间距收紧。\n" +
-                "v2.16.2 · 记物多选时隐藏悬浮添加按钮与底部导航栏；多选操作按钮间距加大。",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.outline,
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-            )
+            // ---------- 更新（页面最底部） ----------
+            Surface(
+                Modifier.fillMaxWidth(),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = MaterialTheme.shapes.medium
+            ) {
+                SettingItem(
+                    icon = Icons.Filled.SystemUpdate,
+                    title = "检查更新",
+                    onClick = { nav.navigate("update") }
+                )
+            }
+
         }
     }
 }

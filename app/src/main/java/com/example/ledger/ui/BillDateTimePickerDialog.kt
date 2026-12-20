@@ -285,8 +285,8 @@ private fun PickerCalendarGrid(
 
 /**
  * 紧凑时间滚轮：选中项黑色大字、上下灰色小字渐隐，无高亮条。
- * 稳定跟手：拖动只更新本地位置，松手吸附到最近一格后一次性回传；
- * 点击任意行直达。刻意去掉大惯性，避免轻扫飞出多格导致「调到想要的数全看运气」。
+ * 手感：慢速拖动精确跟手、松手吸附最近一格；快速甩动按速度施加适度惯性跨多格；
+ * 点击任意行直达精确值。兼顾「快速滑动」与「精确定位」。
  */
 @Composable
 private fun TimeWheelColumn(
@@ -303,6 +303,8 @@ private fun TimeWheelColumn(
     val scope = rememberCoroutineScope()
     var pos by remember { mutableFloatStateOf(items.indexOf(selected).coerceAtLeast(0).toFloat()) }
     var settleJob by remember { mutableStateOf<Job?>(null) }
+    var lastVelocity by remember { mutableFloatStateOf(0f) }   // 松手前速度（格/秒）
+    var lastDragAt by remember { mutableLongStateOf(0L) }
     val half = visibleRows / 2
 
     // selected 由外部（吸附完成/点击）改变时，同步内部位置，避免显示与真实值错位
@@ -327,12 +329,26 @@ private fun TimeWheelColumn(
             // 关键：key 用 Unit，不能用 items（每次重组新建 List 会取消正在进行的拖动手势）
             .pointerInput(Unit) {
                 detectVerticalDragGestures(
-                    onDragStart = { settleJob?.cancel(); settleJob = null },
-                    onDragEnd = { settleTo(pos.roundToInt()) },
+                    onDragStart = {
+                        settleJob?.cancel(); settleJob = null
+                        lastVelocity = 0f
+                        lastDragAt = System.currentTimeMillis()
+                    },
+                    onDragEnd = {
+                        // 慢速（速度小）吸附最近一格精确定位；快速甩动按速度多跨几格
+                        val fling = if (abs(lastVelocity) > 4f) (lastVelocity * 0.20f).coerceIn(-12f, 12f) else 0f
+                        settleTo((pos + fling).roundToInt())
+                    },
                     onDragCancel = { settleTo(pos.roundToInt()) }
                 ) { _, dy ->
                     // 拖动只更新本地位置；不每帧 onSelect，避免父重组打断手势
-                    pos = (pos - dy / rowHpx).coerceIn(0f, items.lastIndex.toFloat())
+                    val step = -dy / rowHpx
+                    pos = (pos + step).coerceIn(0f, items.lastIndex.toFloat())
+                    val now = System.currentTimeMillis()
+                    val dt = (now - lastDragAt).coerceAtLeast(8L)
+                    lastDragAt = now
+                    val v = step * 1000f / dt   // 格/秒
+                    lastVelocity = lastVelocity * 0.6f + v * 0.4f
                 }
             },
         contentAlignment = Alignment.Center

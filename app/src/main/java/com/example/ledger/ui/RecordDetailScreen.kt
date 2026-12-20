@@ -43,7 +43,10 @@ fun RecordDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
     val allRecords by vm.allRecords.collectAsState()
     val books by vm.books.collectAsState()
     val allItems by vm.allItems.collectAsState()
-    val attachments by vm.attachmentsFor(id).collectAsState()
+    // 缓存 flow 实例：attachmentsFor() 每次会 stateIn 新建 StateFlow，若直接内联调用，
+    // 重组时 collectAsState 会重新订阅一个初始为空的 flow，导致附件图片先消失再出现（抽动）。
+    val attachmentsFlow = remember(id) { vm.attachmentsFor(id) }
+    val attachments by attachmentsFlow.collectAsState()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("record_detail_extras", Context.MODE_PRIVATE) }

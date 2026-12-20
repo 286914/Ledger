@@ -60,44 +60,48 @@ fun TextScanScreen(vm: AppViewModel, nav: NavHostController) {
                 }
             }
 
-            Text(
-                "把支付通知、聊天记录或小票上的文字粘贴进来，自动识别金额、商户和分类。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            WhiteCard {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        "把支付通知、聊天记录或小票上的文字粘贴进来，自动识别金额、商户和分类。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
 
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it; draft.hasResult = false },
-                label = { Text("账单描述") },
-                placeholder = { Text("例如：今天在永辉超市买菜花了 68.5 元\n或者：12月17日 星巴克 消费 ¥32") },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp),
-                maxLines = 8
-            )
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it; draft.hasResult = false },
+                        label = { Text("账单描述") },
+                        placeholder = { Text("例如：今天在永辉超市买菜花了 68.5 元\n或者：12月17日 星巴克 消费 ¥32") },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp),
+                        maxLines = 8
+                    )
 
-            Button(
-                onClick = {
-                    draft.hasResult = false
-                    hint = null
-                    scope.launch {
-                        busy = true
-                        val r = runCatching { vm.recognizeText(text) }
-                        busy = false
-                        r.onSuccess { bill ->
-                            draft.applyBill(bill, cats)
-                            draft.source = com.example.ledger.data.RecordSource.TEXT
-                            draft.bookId = vm.currentBookId.value
-                            hint = if (bill.amount == null) "没识别到金额，请手动填写后保存" else "识别完成，请核对信息"
-                        }.onFailure { e ->
-                            hint = "识别失败：${e.message}"
-                        }
+                    Button(
+                        onClick = {
+                            draft.hasResult = false
+                            hint = null
+                            scope.launch {
+                                busy = true
+                                val r = runCatching { vm.recognizeText(text) }
+                                busy = false
+                                r.onSuccess { bill ->
+                                    draft.applyBill(bill, cats)
+                                    draft.source = com.example.ledger.data.RecordSource.TEXT
+                                    draft.bookId = vm.currentBookId.value
+                                    hint = if (bill.amount == null) "没识别到金额，请手动填写后保存" else "识别完成，请核对信息"
+                                }.onFailure { e ->
+                                    hint = "识别失败：${e.message}"
+                                }
+                            }
+                        },
+                        enabled = text.isNotBlank() && !busy,
+                        modifier = Modifier.fillMaxWidth().height(52.dp)
+                    ) {
+                        if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        else { Icon(Icons.Filled.AutoAwesome, null); Spacer(Modifier.width(8.dp)); Text("识别账单") }
                     }
-                },
-                enabled = text.isNotBlank() && !busy,
-                modifier = Modifier.fillMaxWidth().height(52.dp)
-            ) {
-                if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                else { Icon(Icons.Filled.AutoAwesome, null); Spacer(Modifier.width(8.dp)); Text("识别账单") }
+                }
             }
 
             hint?.let {

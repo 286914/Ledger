@@ -6,6 +6,7 @@ import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
@@ -73,6 +74,20 @@ fun BillDraftEditor(
     onSaved: () -> Unit
 ) {
     var showDateTime by remember { mutableStateOf(false) }
+    var showCategoryPicker by remember { mutableStateOf(false) }
+    var pickerType by remember { mutableIntStateOf(draft.type) }
+    var quickAddParent by remember { mutableStateOf<Long?>(null) }
+    // 新增分类后按名称自动选中（新 id 由数据库生成）
+    var pendingCatName by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    LaunchedEffect(cats, pendingCatName) {
+        pendingCatName?.let { (name, t) ->
+            cats.firstOrNull { it.name == name && it.type == t }?.let { c ->
+                draft.type = c.type
+                draft.catId = c.id
+                pendingCatName = null
+            }
+        }
+    }
     var bookExpanded by remember { mutableStateOf(false) }
     var itemCatExpanded by remember { mutableStateOf(false) }
     val autoSaveAttachment by vm.autoSaveScanAttachment.collectAsState()
@@ -95,99 +110,101 @@ fun BillDraftEditor(
 
     Text("核对并保存", style = MaterialTheme.typography.titleMedium)
 
-    TabRow(selectedTabIndex = draft.type) {
-        Tab(draft.type == 0, { draft.type = 0 }) { Text("支出", Modifier.padding(12.dp)) }
-        Tab(draft.type == 1, { draft.type = 1 }) { Text("收入", Modifier.padding(12.dp)) }
-    }
+    // 支出 / 收入：统一的白色圆弧卡片药丸切换
+    ExpenseIncomeSwitch(type = draft.type, onChange = { draft.type = it })
 
-    OutlinedTextField(
-        value = draft.amount,
-        onValueChange = { if (it.isEmpty() || it.matches(Regex("""\d{0,8}(\.\d{0,2})?"""))) draft.amount = it },
-        label = { Text("金额") }, prefix = { Text("¥ ") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth()
-    )
-    OutlinedTextField(
-        value = draft.merchant,
-        onValueChange = { draft.merchant = it },
-        label = { Text("商户 / 备注") }, singleLine = true,
-        modifier = Modifier.fillMaxWidth()
-    )
-
-    Text("分类", style = MaterialTheme.typography.labelLarge)
-    // 接收全屏分类选择页回传（StateFlow：返回后仍在，取出后立即消费避免重复应用）
-    val catPick by vm.catPick.collectAsState()
-    LaunchedEffect(catPick) {
-        catPick?.let { pick ->
-            draft.type = pick.type
-            draft.catId = pick.catId
-            vm.consumeCatPick()
-        }
-    }
-    val chosenCat = cats.firstOrNull { it.id == draft.catId }
-    OutlinedTextField(
-        value = chosenCat?.name ?: "点击选择分类",
-        onValueChange = {},
-        readOnly = true,
-        label = { Text("账单分类") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth().clickable {
-            nav?.navigate("categorySelect/${draft.type}/${draft.catId}")
-        }
-    )
-    LaunchedEffect(draft.type, cats) {
-        val valid = cats.filter { it.type == draft.type }
-        if (valid.none { it.id == draft.catId }) {
-            draft.catId = valid.firstOrNull { it.parentId == 0L }?.id
-                ?: valid.firstOrNull()?.id ?: 0L
-        }
-    }
-
-    if (books.isNotEmpty()) {
-        val bookName = books.firstOrNull { it.id == draft.bookId }?.name ?: "日常账本"
-        ExposedDropdownMenuBox(
-            expanded = bookExpanded,
-            onExpandedChange = { bookExpanded = it }
-        ) {
+    // 账单基本信息：金额 / 商户 / 分类统一放进白色圆弧卡片
+    WhiteCard(Modifier.padding(horizontal = 0.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedTextField(
-                value = bookName,
-                onValueChange = {},
-                readOnly = true,
-                label = { Text("账本") },
-                leadingIcon = { Text(books.firstOrNull { it.id == draft.bookId }?.icon ?: "📒") },
-                trailingIcon = {
-                    ExposedDropdownMenuDefaults.TrailingIcon(bookExpanded)
-                },
-                modifier = Modifier.menuAnchor().fillMaxWidth()
+                value = draft.amount,
+                onValueChange = { if (it.isEmpty() || it.matches(Regex("""\d{0,8}(\.\d{0,2})?"""))) draft.amount = it },
+                label = { Text("金额") }, prefix = { Text("¥ ") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
             )
-            ExposedDropdownMenu(
-                expanded = bookExpanded,
-                onDismissRequest = { bookExpanded = false }
-            ) {
-                books.forEach { b ->
-                    DropdownMenuItem(
-                        text = { Text("${b.icon} ${b.name}") },
-                        onClick = { draft.bookId = b.id; bookExpanded = false }
-                    )
+            // 商户 / 备注：字数过多时值区自动换行、高度随文字增减
+            OutlinedTextField(
+                value = draft.merchant,
+                onValueChange = { draft.merchant = it },
+                label = { Text("商户 / 备注") },
+                maxLines = Int.MAX_VALUE,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            // 账单分类：直接在当前页弹出 CategoryPicker 选择，避免跳转独立页导致
+            // 识别草稿（remember 状态）被销毁、以及 SharedFlow/StateFlow 回传丢失的问题。
+            // 同时兼容旧的独立页回传（例如从其他地方 navigate 进来时仍能收到）。
+            val catPick by vm.catPick.collectAsState()
+            LaunchedEffect(catPick) {
+                catPick?.let { pick ->
+                    draft.type = pick.type
+                    draft.catId = pick.catId
+                    vm.consumeCatPick()
+                }
+            }
+            val chosenCat = cats.firstOrNull { it.id == draft.catId }
+            InlineActionRow(
+                label = "账单分类",
+                value = chosenCat?.name ?: "点击选择分类",
+                placeholder = "点击选择分类"
+            ) { pickerType = draft.type; showCategoryPicker = true }
+            LaunchedEffect(draft.type, cats) {
+                val valid = cats.filter { it.type == draft.type }
+                if (valid.none { it.id == draft.catId }) {
+                    draft.catId = valid.firstOrNull { it.parentId == 0L }?.id
+                        ?: valid.firstOrNull()?.id ?: 0L
                 }
             }
         }
     }
 
-    // 日期时间：与「创建账单」页一致，单一入口打开完整选择器（日历+滚轮）
-    FilledTonalButton(onClick = { showDateTime = true }, modifier = Modifier.fillMaxWidth()) {
-        Icon(Icons.Filled.CalendarMonth, null, Modifier.size(18.dp))
-        Spacer(Modifier.width(8.dp))
-        Text(SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(Date(draft.timestamp)))
+    // 账本 / 日期时间：与「创建账单」页一致，放进白色圆弧卡片
+    WhiteCard(Modifier.padding(horizontal = 0.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (books.isNotEmpty()) {
+                val bookName = books.firstOrNull { it.id == draft.bookId }?.name ?: "日常账本"
+                ExposedDropdownMenuBox(
+                    expanded = bookExpanded,
+                    onExpandedChange = { bookExpanded = it }
+                ) {
+                    OutlinedTextField(
+                        value = bookName,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("账本") },
+                        leadingIcon = { Text(books.firstOrNull { it.id == draft.bookId }?.icon ?: "📒") },
+                        trailingIcon = {
+                            ExposedDropdownMenuDefaults.TrailingIcon(bookExpanded)
+                        },
+                        modifier = Modifier.menuAnchor().fillMaxWidth()
+                    )
+                    ExposedDropdownMenu(
+                        expanded = bookExpanded,
+                        onDismissRequest = { bookExpanded = false }
+                    ) {
+                        books.forEach { b ->
+                            DropdownMenuItem(
+                                text = { Text("${b.icon} ${b.name}") },
+                                onClick = { draft.bookId = b.id; bookExpanded = false }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 日期时间：与「创建账单」页一致，单一入口打开完整选择器（日历+滚轮）
+            FilledTonalButton(onClick = { showDateTime = true }, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Filled.CalendarMonth, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(Date(draft.timestamp)))
+            }
+        }
     }
 
     // ---- 同时记物（识图后可选，与手动记账页一致） ----
-    Surface(
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    WhiteCard(Modifier.padding(horizontal = 0.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("同时记入物品", style = MaterialTheme.typography.bodyMedium)
@@ -277,6 +294,50 @@ fun BillDraftEditor(
             onConfirm = { picked ->
                 draft.timestamp = picked   // 选择器已包含日期 + 时间
                 showDateTime = false
+            }
+        )
+    }
+
+    // 分类选择弹窗：与「创建账单」页共用同一个 CategoryPicker，选择即刻写回草稿
+    if (showCategoryPicker) {
+        AlertDialog(
+            onDismissRequest = { showCategoryPicker = false },
+            title = { Text("选择账单分类") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    ExpenseIncomeSwitch(type = pickerType, onChange = { pickerType = it })
+                    Spacer(Modifier.height(10.dp))
+                    CategoryPickerCard(
+                        cats = cats,
+                        type = pickerType,
+                        selected = draft.catId,
+                        onPick = { id ->
+                            draft.type = pickerType
+                            draft.catId = id
+                            showCategoryPicker = false
+                        },
+                        onAddCategory = { pid -> quickAddParent = pid }
+                    )
+                }
+            },
+            confirmButton = { TextButton(onClick = { showCategoryPicker = false }) { Text("关闭") } }
+        )
+    }
+
+    // 就地新增分类：一级 parentId=0，二级 parentId=展开的一级 id；保存后自动选中新分类
+    quickAddParent?.let { pid ->
+        CategoryQuickAddDialog(
+            parentId = pid,
+            parentName = cats.firstOrNull { it.id == pid }?.name,
+            type = pickerType,
+            defaultColor = cats.firstOrNull { it.id == pid }?.colorHex
+                ?: "#42A5F5",
+            onDismiss = { quickAddParent = null },
+            onSave = { c ->
+                vm.addCategory(c)
+                // 新增后自动选中：新分类 id 由数据库生成，这里按名称匹配最新分类
+                pendingCatName = c.name to pickerType
+                quickAddParent = null
             }
         )
     }

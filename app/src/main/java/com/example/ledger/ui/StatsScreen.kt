@@ -171,10 +171,7 @@ fun StatsScreen(vm: AppViewModel, nav: NavHostController) {
                     }
                 }
             }
-            TabRow(selectedTabIndex = tab) {
-                Tab(tab == 0, { tab = 0 }) { Text("支出", Modifier.padding(8.dp)) }
-                Tab(tab == 1, { tab = 1 }) { Text("收入", Modifier.padding(8.dp)) }
-            }
+            ExpenseIncomeSwitch(type = tab, onChange = { tab = it })
 
             if (period == StatPeriod.CUSTOM) {
                 FilledTonalButton(

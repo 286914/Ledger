@@ -58,9 +58,9 @@ gradle assembleRelease --no-daemon
 
 ## 版本
 
-当前版本：**0.0.1**（versionCode 1）。
+当前版本：**v1.0.0**（versionCode 3，正式版）。
 
-历史版本迭代记录见 App 内「设置」页底部的版本说明。
+更新日志与功能说明见 App 内「设置」页底部的「检查更新」页面。
 
 ## 许可
 

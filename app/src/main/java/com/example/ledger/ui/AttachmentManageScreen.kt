@@ -13,6 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -41,6 +42,7 @@ fun AttachmentManageScreen(vm: AppViewModel, nav: NavHostController) {
     var billFiles by remember { mutableStateOf<List<AttachmentFileInfo>>(emptyList()) }
     var scanning by remember { mutableStateOf(true) }
     var preview by remember { mutableStateOf<AttachmentFileInfo?>(null) }
+    var zoomBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var pendingDelete by remember { mutableStateOf<AttachmentFileInfo?>(null) }
     var pendingCleanOrphans by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -155,8 +157,24 @@ fun AttachmentManageScreen(vm: AppViewModel, nav: NavHostController) {
         ImagePreviewDialog(
             info = info,
             onDismiss = { preview = null },
-            onDelete = { preview = null; pendingDelete = info }
+            onDelete = { preview = null; pendingDelete = info },
+            onZoom = {
+                zoomBitmap = runCatching { BitmapFactory.decodeFile(info.path) }.getOrNull()
+            },
+            onOpenOwner = {
+                if (info.ownerId != 0L) {
+                    preview = null
+                    val route = if (info.ownerKind == 1) "itemDetail/${info.ownerId}"
+                                else "recordDetail/${info.ownerId}"
+                    nav.navigate(route)
+                }
+            }
         )
+    }
+
+    // 全屏放大查看（点击预览弹窗内图片触发）
+    zoomBitmap?.let { bmp ->
+        FullScreenImageDialog(bmp, "附件图片", onDismiss = { zoomBitmap = null })
     }
 
     // 单张删除确认
@@ -283,7 +301,9 @@ private fun ImageTile(info: AttachmentFileInfo, onClick: () -> Unit, onDelete: (
 private fun ImagePreviewDialog(
     info: AttachmentFileInfo,
     onDismiss: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onZoom: () -> Unit,
+    onOpenOwner: () -> Unit
 ) {
     val bmp = remember(info.path) {
         runCatching { BitmapFactory.decodeFile(info.path) }.getOrNull()
@@ -307,25 +327,51 @@ private fun ImagePreviewDialog(
                     if (bmp != null) {
                         Image(
                             bmp.asImageBitmap(), null,
-                            Modifier.fillMaxWidth(),
+                            Modifier.fillMaxWidth().clickable(onClick = onZoom),
                             contentScale = ContentScale.Fit
                         )
                     } else {
                         Text("图片无法预览", color = MaterialTheme.colorScheme.outline)
                     }
                 }
-                Spacer(Modifier.height(12.dp))
+                Text(
+                    "点击图片可放大查看",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.outline,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                )
+                Spacer(Modifier.height(8.dp))
                 Text("文件：${info.name} · ${formatSize(info.size)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.outline,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(12.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onDelete) {
-                        Text("删除", color = MaterialTheme.colorScheme.error)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // 左下角：跳转对应账单/物品（仅被引用时显示）
+                    if (info.referenced && info.ownerId != 0L) {
+                        TextButton(onClick = onOpenOwner) {
+                            Icon(
+                                Icons.Filled.OpenInNew, null,
+                                Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (info.ownerKind == 1) "查看物品" else "查看账单")
+                        }
+                    } else {
+                        Spacer(Modifier.width(1.dp))
                     }
-                    TextButton(onClick = onDismiss) { Text("关闭") }
+                    Row {
+                        TextButton(onClick = onDelete) {
+                            Text("删除", color = MaterialTheme.colorScheme.error)
+                        }
+                        TextButton(onClick = onDismiss) { Text("关闭") }
+                    }
                 }
             }
         }

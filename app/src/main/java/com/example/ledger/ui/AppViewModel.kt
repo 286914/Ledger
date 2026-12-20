@@ -46,7 +46,9 @@ data class AttachmentFileInfo(
     val name: String,
     val size: Long,
     val referenced: Boolean,        // 是否被数据库记录引用
-    val ownerLabel: String = ""     // 引用方描述（物品名 / 账单金额）
+    val ownerLabel: String = "",    // 引用方描述（物品名 / 账单金额）
+    val ownerId: Long = 0L,         // 引用方记录 id（账单 id / 物品 id），用于跳转
+    val ownerKind: Int = 0          // 0=账单 1=物品
 )
 
 /** 导入批次展示模型：账单数量与金额实时从 records 计算，删除单笔后不会显示过期数字。 */
@@ -760,16 +762,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun scanAttachmentFiles(kind: String): List<AttachmentFileInfo> = withContext(Dispatchers.IO) {
         val dir = File(getApplication<Application>().filesDir, kind)
         if (!dir.exists()) return@withContext emptyList()
-        // 建立 路径 -> 归属描述 的引用表
-        val refMap: Map<String, String> = if (kind == "items") {
+        // 建立 路径 -> (归属描述, 归属id, 归属类型) 的引用表
+        // ownerKind: 0=账单 1=物品
+        data class Owner(val label: String, val id: Long, val kind: Int)
+        val refMap: Map<String, Owner> = if (kind == "items") {
             dao.allItemsOnce().filter { it.imagePath.isNotBlank() }
-                .associate { it.imagePath to "物品：${it.name}" }
+                .associate { it.imagePath to Owner("物品：${it.name}", it.id, 1) }
         } else {
             val records = dao.allRecordsOnce().associateBy { it.id }
             dao.allAttachmentsOnce().associate { a ->
                 val r = records[a.recordId]
                 val label = r?.let { "${if (it.type == 0) "支出" else "收入"} ¥${"%.2f".format(it.amount)}" } ?: "账单 #${a.recordId}"
-                a.filePath to "账单：${label}"
+                a.filePath to Owner("账单：${label}", a.recordId, 0)
             }
         }
         (dir.listFiles()?.filter { it.isFile } ?: emptyList())
@@ -780,7 +784,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     name = f.name,
                     size = f.length(),
                     referenced = owner != null,
-                    ownerLabel = owner ?: ""
+                    ownerLabel = owner?.label ?: "",
+                    ownerId = owner?.id ?: 0L,
+                    ownerKind = owner?.kind ?: 0
                 )
             }
             .sortedByDescending { it.size }
