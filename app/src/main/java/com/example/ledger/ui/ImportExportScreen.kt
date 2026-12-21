@@ -129,6 +129,7 @@ fun ImportExportScreen(vm: AppViewModel, nav: NavHostController) {
 
     Scaffold(topBar = {
         TopAppBar(
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
             title = { Text("导入导出") },
             navigationIcon = {
                 IconButton(onClick = { nav.popBackStack() }) {
@@ -312,6 +313,7 @@ fun ExportBillsScreen(vm: AppViewModel, nav: NavHostController) {
 
     Scaffold(topBar = {
         TopAppBar(
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
             title = { Text("导出账单") },
             navigationIcon = {
                 IconButton(onClick = { nav.popBackStack() }) {
@@ -459,7 +461,7 @@ fun ImportBillsScreen(vm: AppViewModel, nav: NavHostController) {
                     if (r.categoriesAdded > 0) append("\n新建一级分类 ${r.categoriesAdded} 个")
                     if (r.subcategoriesAdded > 0) append("\n新建二级分类 ${r.subcategoriesAdded} 个")
                     if (r.skipped > 0) append("\n跳过转账等 ${r.skipped} 笔")
-                    if (r.errors > 0) append("\n忽略异常 ${r.errors} 行（可在预览中查看明细）")
+                    if (r.errors > 0) append("\n有误 ${r.errors} 条（未导入）")
                     append("\n来源：${r.platform}")
                 }
             }
@@ -469,6 +471,7 @@ fun ImportBillsScreen(vm: AppViewModel, nav: NavHostController) {
 
     Scaffold(topBar = {
         TopAppBar(
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
             title = { Text("导入账单") },
             navigationIcon = {
                 IconButton(onClick = { nav.popBackStack() }) {
@@ -551,6 +554,7 @@ fun ImportManageScreen(vm: AppViewModel, nav: NavHostController) {
 
     Scaffold(topBar = {
         TopAppBar(
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
             title = { Text("导入账单管理") },
             navigationIcon = {
                 IconButton(onClick = { nav.popBackStack() }) {
@@ -680,10 +684,15 @@ private fun ImportPreviewDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("识别来源：${preview.platform}", style = MaterialTheme.typography.titleSmall)
+                // 解析总数 = 有效 + 有误 + 跳过，避免把"有效笔数"误当成"解析总数"导致对不上
+                val totalParsed = preview.records.size + preview.errors + preview.skipped
                 Text(
-                    "共解析 ${preview.records.size} 笔账单" +
-                            (if (preview.skipped > 0) "，跳过转账 ${preview.skipped} 笔" else "") +
-                            (if (preview.errors > 0) "，异常 ${preview.errors} 行" else ""),
+                    buildString {
+                        append("解析：共 $totalParsed 笔")
+                        if (preview.errors > 0) append("，其中 ${preview.errors} 条有误")
+                        else append("，全部有效")
+                        if (preview.skipped > 0) append("\n已跳过转账等 ${preview.skipped} 笔（不计入有效账单）")
+                    },
                     style = MaterialTheme.typography.bodyMedium
                 )
                 if (!preview.recognized) {
@@ -709,7 +718,7 @@ private fun ImportPreviewDialog(
                 }
                 if (preview.errorDetails.isNotEmpty()) {
                     TextButton(onClick = { showErrors = !showErrors }) {
-                        Text("${if (showErrors) "收起" else "查看"} ${preview.errorDetails.size} 行异常明细")
+                        Text("${if (showErrors) "收起" else "查看"} ${preview.errorDetails.size} 条有误明细")
                     }
                     if (showErrors) {
                         Column(Modifier.heightIn(max = 200.dp).verticalScroll(rememberScrollState())) {

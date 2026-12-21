@@ -19,16 +19,27 @@ import androidx.navigation.NavHostController
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(vm: AppViewModel, nav: NavHostController, themeMode: Int, onThemeChange: (Int) -> Unit) {
-    Scaffold(topBar = { TopAppBar(title = { Text("设置") }) }) { pad ->
+    Scaffold(
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = androidx.compose.ui.graphics.Color.Transparent),
+                title = { Text("设置") }
+            )
+        }
+    ) { pad ->
         Column(
-            Modifier.padding(pad).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+            // 底部留白放在滚动内容的内边距里，精确等于 MainBottomSpace，不受 Arrangement.spacedBy 影响
+            Modifier.padding(pad).verticalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = MainBottomSpace),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // ---------- 外观 ----------
             SectionTitle("外观")
             Surface(
                 Modifier.fillMaxWidth(),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                color = MaterialTheme.colorScheme.surface,
                 shape = MaterialTheme.shapes.medium
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -50,7 +61,7 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController, themeMode: Int, onT
             SectionTitle("智能")
             Surface(
                 Modifier.fillMaxWidth(),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                color = MaterialTheme.colorScheme.surface,
                 shape = MaterialTheme.shapes.medium
             ) {
                 Column {
@@ -72,7 +83,7 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController, themeMode: Int, onT
             SectionTitle("数据")
             Surface(
                 Modifier.fillMaxWidth(),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                color = MaterialTheme.colorScheme.surface,
                 shape = MaterialTheme.shapes.medium
             ) {
                 Column {
@@ -117,7 +128,7 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController, themeMode: Int, onT
             // ---------- 更新（页面最底部） ----------
             Surface(
                 Modifier.fillMaxWidth(),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                color = MaterialTheme.colorScheme.surface,
                 shape = MaterialTheme.shapes.medium
             ) {
                 SettingItem(
@@ -126,7 +137,6 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController, themeMode: Int, onT
                     onClick = { nav.navigate("update") }
                 )
             }
-
         }
     }
 }
@@ -141,25 +151,35 @@ fun ExpiryThresholdDialog(
 ) {
     var draft by remember { mutableStateOf(current.toString()) }
     val presets = listOf(7, 15, 30, 60, 90)
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("临期阈值") },
-        text = {
-            Column {
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp,
+            modifier = Modifier.width(340.dp)
+        ) {
+            Column(Modifier.padding(20.dp)) {
+                Text("临期阈值", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(12.dp))
                 Text("到期日剩余天数 ≤ 阈值时，物品标记为「临期」并出现在首页提醒。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.outline)
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Spacer(Modifier.height(12.dp))
+                // 五个预设天数一行排开
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     presets.forEach { d ->
                         FilterChip(
                             selected = draft == d.toString(),
                             onClick = { draft = d.toString() },
-                            label = { Text("$d 天") }
+                            label = { Text("$d 天", maxLines = 1) },
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(12.dp))
                 OutlinedTextField(
                     value = draft,
                     onValueChange = { draft = it.filter { c -> c.isDigit() } },
@@ -167,16 +187,18 @@ fun ExpiryThresholdDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                Spacer(Modifier.height(20.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onDismiss) { Text("取消") }
+                    Spacer(Modifier.width(8.dp))
+                    Button(onClick = {
+                        val v = draft.toIntOrNull()?.coerceIn(0, 3650) ?: 30
+                        onConfirm(v)
+                    }) { Text("确定") }
+                }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                val v = draft.toIntOrNull()?.coerceIn(0, 3650) ?: 30
-                onConfirm(v)
-            }) { Text("确定") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
-    )
+        }
+    }
 }
 
 @Composable

@@ -44,16 +44,19 @@ object XlsxUtil {
         var event = parser.eventType
         var inSi = false
         var inT = false
+        var inRPh = false   // 日文/中文注音注释放进 <rPh>，不是正文，必须跳过否则污染字符串
         val sb = StringBuilder()
         while (event != XmlPullParser.END_DOCUMENT) {
             when (event) {
                 XmlPullParser.START_TAG -> when (parser.name) {
-                    "si" -> { inSi = true; sb.setLength(0) }
+                    "si" -> { inSi = true; sb.setLength(0); inRPh = false }
+                    "rPh" -> inRPh = true
                     "t" -> inT = true
                 }
-                XmlPullParser.TEXT -> if (inSi && inT) sb.append(parser.text)
+                XmlPullParser.TEXT -> if (inSi && inT && !inRPh) sb.append(parser.text)
                 XmlPullParser.END_TAG -> when (parser.name) {
                     "t" -> inT = false
+                    "rPh" -> inRPh = false
                     "si" -> { inSi = false; result.add(sb.toString()) }
                 }
             }

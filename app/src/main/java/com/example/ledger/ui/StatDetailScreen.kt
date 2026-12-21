@@ -151,11 +151,12 @@ fun StatDetailScreen(
                                 selectMode = selectMode,
                                 onSelect = { toggleSelect(rec.id) },
                                 onClick = { nav.navigate("recordDetail/${rec.id}") },
-                                onLongClick = { selectMode = true; selected = setOf(rec.id) }
+                                onLongClick = { selectMode = true; selected = setOf(rec.id) },
+                                larger = true
                             )
                             if (i < items.lastIndex) {
                                 HorizontalDivider(
-                                    Modifier.padding(start = 52.dp, end = 12.dp),
+                                    Modifier.padding(start = 58.dp, end = 12.dp),
                                     thickness = 0.5.dp,
                                     color = MaterialTheme.colorScheme.outline.copy(0.1f)
                                 )

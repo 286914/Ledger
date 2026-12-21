@@ -79,8 +79,10 @@ fun StatsScreen(vm: AppViewModel, nav: NavHostController) {
         }
     }
 
-    Scaffold(topBar = {
+    Scaffold(containerColor = androidx.compose.ui.graphics.Color.Transparent, topBar = {
         TopAppBar(
+            colors = TopAppBarDefaults.topAppBarColors(
+                containerColor = androidx.compose.ui.graphics.Color.Transparent),
             title = {
                 Row(
                     modifier = Modifier.clickable { openTitlePicker() },
@@ -116,7 +118,9 @@ fun StatsScreen(vm: AppViewModel, nav: NavHostController) {
         )
     }) { pad ->
         Column(
-            Modifier.padding(pad).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+            // 底部留白放在滚动内容的内边距里，精确等于 MainBottomSpace，不受 Arrangement.spacedBy 影响
+            Modifier.padding(pad).verticalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, bottom = MainBottomSpace),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             // 周期切换、范围与维度统一放进白色圆角卡片
@@ -204,20 +208,29 @@ fun StatsScreen(vm: AppViewModel, nav: NavHostController) {
                 }
                 WhiteCard(Modifier.padding(vertical = 4.dp)) {
                     data.forEachIndexed { i, s ->
+                        // 与饼图扇区使用同一套自动配色，保证图标背景、进度条、扇区一一对应
+                        val sliceColor = chartColor(i)
                         Row(
                             Modifier.fillMaxWidth().clickable {
                                 nav.navigate("statDetail/${range.from}/${range.to}/${tab}/${s.category.id}/$bookIdsArg")
                             }.padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(s.category.icon, fontSize = 18.sp)
+                            CategoryGlyph(
+                                name = s.category.name,
+                                icon = s.category.icon,
+                                size = 30.dp,
+                                containerColor = sliceColor,
+                                contentColor = onChartColor(sliceColor),
+                                textSizeFactor = 0.44f
+                            )
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(s.category.name, style = MaterialTheme.typography.bodyMedium)
                                 LinearProgressIndicator(
                                     progress = { s.ratio },
                                     modifier = Modifier.fillMaxWidth().height(5.dp),
-                                    color = chartColor(i),
+                                    color = sliceColor,
                                     trackColor = MaterialTheme.colorScheme.surfaceVariant
                                 )
                             }
@@ -240,7 +253,6 @@ fun StatsScreen(vm: AppViewModel, nav: NavHostController) {
                     }
                 }
             }
-            Spacer(Modifier.height(12.dp))
         }
     }
 
@@ -351,6 +363,12 @@ private val CHART_PALETTE = listOf(
     Color(0xFF86BCB6), Color(0xFF8CD17D), Color(0xFFF1CE63), Color(0xFFB6992D)
 )
 fun chartColor(index: Int): Color = CHART_PALETTE[index % CHART_PALETTE.size]
+
+/** 饼图配色较浅时改用深色首字，保证自定义分类的首字图标可读。 */
+private fun onChartColor(color: Color): Color {
+    val luminance = color.red * 0.299f + color.green * 0.587f + color.blue * 0.114f
+    return if (luminance > 0.68f) Color(0xFF374151) else Color.White
+}
 
 @Composable
 fun DonutChart(stats: List<CategoryStat>, total: Double, modifier: Modifier = Modifier, isExpense: Boolean = true) {

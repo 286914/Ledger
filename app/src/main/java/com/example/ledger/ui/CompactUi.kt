@@ -21,6 +21,29 @@ import com.example.ledger.data.Category
 import com.example.ledger.data.RecordEntity
 
 /**
+ * 悬浮毛玻璃导航胶囊的几何尺寸（全局唯一定义）。
+ * 底部留白由这几个值推导，不再写死按某一台设备实测出来的 dp，
+ * 这样换设备（分辨率、密度、手势条/三键导航高度不同）时相对位置保持一致。
+ */
+val MainBottomBarHeight = 68.dp
+/** 胶囊底边到系统导航条/手势条顶边的距离 */
+val MainBottomBarMargin = 10.dp
+/** 滚动到底时最后一块内容与胶囊顶边的距离 */
+val MainBottomBarGap = 8.dp
+
+/**
+ * 主页面（带悬浮毛玻璃导航栏）滚动内容的底部总留白（含容器自身的底部 padding）。
+ *
+ * 布局关系：
+ * - 外层 Scaffold 已按 systemBars 底部 inset 让出系统导航条/手势条高度，并对子页面消费掉这部分 inset；
+ * - 悬浮胶囊也按同一个 systemBars 底部 inset 上移，再加 [MainBottomBarMargin] 的底距。
+ * 两者同步随设备 inset 平移，因此内容底边到胶囊顶边的距离恒为：
+ * [MainBottomBarMargin] + [MainBottomBarHeight] + [MainBottomBarGap]，与设备无关。
+ * 明细/日历/记物/统计/设置统一使用该值作为滚动内容的底部 contentPadding / padding。
+ */
+val MainBottomSpace = MainBottomBarMargin + MainBottomBarHeight + MainBottomBarGap
+
+/**
  * 明细 / 搜索 / 日历共用的紧凑账单行。
  * 相比 ListItem 去掉大内边距，单行高度约 52dp，适合放进白色圆角卡片分组。
  */
@@ -35,6 +58,8 @@ fun CompactBillRow(
     onSelect: (Boolean) -> Unit = {},
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
+    /** 明细页 / 统计明细页使用稍大尺寸；搜索、日历继续用紧凑尺寸。 */
+    larger: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val clickable = Modifier.combinedClickable(
@@ -43,12 +68,22 @@ fun CompactBillRow(
         },
         onLongClick = onLongClick
     )
+    val rowHeight = if (larger) 60.dp else 52.dp
+    val rowVerticalPadding = if (larger) 8.dp else 6.dp
+    val glyphSize = if (larger) 34.dp else 30.dp
+    val glyphSpacing = if (larger) 12.dp else 10.dp
+    val titleStyle = if (larger) MaterialTheme.typography.bodyLarge
+                     else MaterialTheme.typography.bodyMedium
+    val noteStyle = if (larger) MaterialTheme.typography.bodySmall
+                    else MaterialTheme.typography.labelSmall
+    val amountStyle = if (larger) MaterialTheme.typography.bodyLarge
+                      else MaterialTheme.typography.bodyMedium
     Row(
         modifier
             .fillMaxWidth()
-            .heightIn(min = 52.dp)
+            .heightIn(min = rowHeight)
             .then(clickable)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 12.dp, vertical = rowVerticalPadding),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (selectMode) {
@@ -63,23 +98,23 @@ fun CompactBillRow(
         CategoryGlyph(
             name = cat?.name ?: "其他",
             icon = cat?.icon,
-            size = 30.dp,
+            size = glyphSize,
             containerColor = parseColor(cat?.colorHex ?: "#9E9E9E"),
             contentColor = Color.White,
             textSizeFactor = 0.44f
         )
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(glyphSpacing))
         Column(Modifier.weight(1f)) {
             Text(
                 label ?: cat?.name ?: "已删除分类",
-                style = MaterialTheme.typography.bodyMedium,
+                style = titleStyle,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             if (rec.note.isNotBlank()) {
                 Text(
                     rec.note,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = noteStyle,
                     color = MaterialTheme.colorScheme.outline,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -90,7 +125,7 @@ fun CompactBillRow(
         Text(
             (if (rec.type == 0) "-" else "+") + money(rec.amount),
             fontWeight = FontWeight.Bold,
-            style = MaterialTheme.typography.bodyMedium,
+            style = amountStyle,
             color = if (rec.type == 0) MaterialTheme.colorScheme.error else billIncomeGreen
         )
     }

@@ -29,6 +29,7 @@ fun BookManageScreen(vm: AppViewModel, nav: NavHostController) {
     Scaffold(
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 title = { Text("账本管理") },
                 navigationIcon = {
                     IconButton(onClick = { nav.popBackStack() }) {

@@ -65,6 +65,7 @@ fun AttachmentManageScreen(vm: AppViewModel, nav: NavHostController) {
     Scaffold(
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 title = { Text("附件管理") },
                 navigationIcon = {
                     IconButton(onClick = { nav.popBackStack() }) {

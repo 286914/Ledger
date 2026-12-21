@@ -446,14 +446,12 @@ val DEFAULT_BOOK = LedgerBook(
 
 /** 物品内置一级分类 */
 val DEFAULT_ITEM_CATEGORIES = listOf(
-    ItemCategory(0, "数码电子", "#42A5F5", "💻", true, 0),
-    ItemCategory(0, "家居家具", "#8D6E63", "🛋️", true, 1),
-    ItemCategory(0, "服饰箱包", "#EC407A", "👕", true, 2),
-    ItemCategory(0, "图书文具", "#66BB6A", "📚", true, 3),
-    ItemCategory(0, "运动户外", "#FFA726", "🏀", true, 4),
-    ItemCategory(0, "美妆个护", "#AB47BC", "💄", true, 5),
-    ItemCategory(0, "厨房用品", "#26A69A", "🍳", true, 6),
-    ItemCategory(0, "其他物品", "#9E9E9E", "📦", true, 7)
+    ItemCategory(0, "电子产品", "#42A5F5", "💻", true, 0),
+    ItemCategory(0, "虚拟会员", "#7E57C2", "👑", true, 1),
+    ItemCategory(0, "药品管理", "#EF5350", "💊", true, 2),
+    ItemCategory(0, "厨房用品", "#26A69A", "🍳", true, 3),
+    ItemCategory(0, "美妆护肤", "#AB47BC", "💄", true, 4),
+    ItemCategory(0, "零食饮品", "#FFA726", "🍿", true, 5)
 )
 
 /** 给空库播种物品内置分类 */
@@ -614,6 +612,78 @@ val MIGRATION_8_9 = object : Migration(8, 9) {
     }
 }
 
+/**
+ * v9 -> v10：替换物品内置一级分类为新的 6 个（电子产品/虚拟会员/药品管理/厨房用品/美妆护肤/零食饮品）。
+ * 只处理 builtIn=1 的内置分类；用户自定义分类（builtIn=0）与其下物品一律保留。
+ * 注意：用户可能在「内置一级分类」下挂自定义二级分类——删除旧内置一级分类前必须先把这些
+ * 自定义二级分类提升为一级（parentId=0），否则会被父子级联删除，导致其下物品引用悬空。
+ * 物品若直接引用旧内置一级分类，按名称尽量映射到新分类，否则归 0（未分类）。
+ */
+val MIGRATION_9_10 = object : Migration(9, 10) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        // 旧内置「一级」分类：id -> name（内置分类默认只有一级，这里限定 parentId=0 更稳妥）
+        val old = mutableMapOf<Long, String>()
+        db.query("SELECT id, name FROM `item_categories` WHERE `builtIn` = 1 AND `parentId` = 0").use { c ->
+            while (c.moveToNext()) old[c.getLong(0)] = c.getString(1)
+        }
+        // 旧名 -> 新名（名称相同则保持不变）
+        val renameMap = mapOf(
+            "数码电子" to "电子产品",
+            "美妆个护" to "美妆护肤"
+        )
+        val oldIds = old.keys.toList()
+        if (oldIds.isNotEmpty()) {
+            val marks = oldIds.joinToString(",") { "?" }
+            val args = oldIds.map { it as Any }.toTypedArray()
+
+            // 关键：把挂在旧内置一级分类下的「用户自定义二级分类」提升为一级，
+            // 保留其 id 与物品引用，避免被随后的父子级联 DELETE 误删造成数据丢失。
+            db.execSQL(
+                "UPDATE `item_categories` SET `parentId` = 0 WHERE `parentId` IN ($marks) AND `builtIn` = 0",
+                args
+            )
+
+            // 先记录物品对旧内置一级分类的直接引用（旧分类id -> 目标新分类名）
+            val itemMoves = mutableListOf<Pair<Long, String>>()
+            old.forEach { (id, name) ->
+                val targetName = renameMap[name] ?: name
+                val cnt = db.query(
+                    "SELECT COUNT(*) FROM `items` WHERE `categoryId` = ?", arrayOf<Any>(id)
+                ).use { c -> c.moveToFirst(); c.getInt(0) }
+                if (cnt > 0) itemMoves.add(id to targetName)
+            }
+            // 删除旧内置分类可能残留的「内置」二级子分类（自定义二级已提升为一级，不受影响）
+            db.execSQL("DELETE FROM `item_categories` WHERE `parentId` IN ($marks) AND `builtIn` = 1", args)
+            // 删除旧内置一级分类
+            db.execSQL("DELETE FROM `item_categories` WHERE `id` IN ($marks)", args)
+            // 插入新的 6 个内置分类
+            DEFAULT_ITEM_CATEGORIES.forEach { c ->
+                db.execSQL(
+                    "INSERT INTO `item_categories`(`name`,`colorHex`,`icon`,`builtIn`,`sortOrder`,`parentId`) VALUES(?,?,?,?,?,0)",
+                    arrayOf<Any?>(c.name, c.colorHex, c.icon, 1, c.sortOrder)
+                )
+            }
+            // 按新分类名回填物品引用（新分类此时已存在）；无同名新分类则归 0（未分类）
+            itemMoves.forEach { (oldId, targetName) ->
+                val newId = db.query(
+                    "SELECT id FROM `item_categories` WHERE `name` = ? AND `builtIn` = 1 LIMIT 1",
+                    arrayOf<Any>(targetName)
+                ).use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
+                db.execSQL("UPDATE `items` SET `categoryId` = ? WHERE `categoryId` = ?",
+                    arrayOf<Any>(newId, oldId))
+            }
+        } else {
+            // 无旧内置分类（异常场景）也确保新分类存在
+            DEFAULT_ITEM_CATEGORIES.forEach { c ->
+                db.execSQL(
+                    "INSERT INTO `item_categories`(`name`,`colorHex`,`icon`,`builtIn`,`sortOrder`,`parentId`) VALUES(?,?,?,?,?,0)",
+                    arrayOf<Any?>(c.name, c.colorHex, c.icon, 1, c.sortOrder)
+                )
+            }
+        }
+    }
+}
+
 /** v5 -> v6：新增记物的物品表与物品分类表，并播种内置分类。旧账单数据完全不动。 */
 val MIGRATION_5_6 = object : Migration(5, 6) {
     override fun migrate(db: SupportSQLiteDatabase) {
@@ -643,7 +713,7 @@ val MIGRATION_5_6 = object : Migration(5, 6) {
 @Database(
     entities = [LedgerBook::class, Category::class, RecordEntity::class, Attachment::class, ImportBatch::class,
         ItemCategory::class, ItemEntity::class],
-    version = 9,
+    version = 10,
     exportSchema = false
 )
 abstract class LedgerDatabase : RoomDatabase() {
@@ -653,7 +723,7 @@ abstract class LedgerDatabase : RoomDatabase() {
         @Volatile private var instance: LedgerDatabase? = null
         fun get(ctx: Context): LedgerDatabase = instance ?: synchronized(this) {
             Room.databaseBuilder(ctx.applicationContext, LedgerDatabase::class.java, "ledger.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) {
                         super.onCreate(db)

@@ -185,6 +185,7 @@ object UniversalCsv {
 
         val amount = parseAmount(amountRaw)?.let { abs(it) }
             ?: return RowResult.Error("金额无法识别：「${amountRaw.take(24)}」")
+        // 0 元账单视为无效（与源账本有效性判定一致）
         if (amount <= 0.0 || amount.isNaN() || amount.isInfinite()) {
             return RowResult.Error("金额无效：「${amountRaw.take(24)}」")
         }
@@ -299,13 +300,22 @@ object UniversalCsv {
         }
     }
 
-    /** 金额解析：去 ¥ ￥ $ , 空格 元；括号负数；允许正负号 */
+    /** 金额解析：去 ¥ ￥ $ , 空格 元；括号负数；允许正负号；兼容全角数字/符号与人民币后缀 */
     fun parseAmount(raw: String): Double? {
         var s = raw.trim()
         if (s.isEmpty()) return null
+        s = buildString(s.length) {
+            for (ch in s) append(when (ch) {
+                in '０'..'９' -> '0' + (ch - '０')
+                '．' -> '.'; '，' -> ','; '－', '−', '—' -> '-'; '＋' -> '+'; '（' -> '('; '）' -> ')'
+                '　' -> ' '
+                else -> ch
+            })
+        }
         var negative = false
         if (s.startsWith("(") && s.endsWith(")")) { negative = true; s = s.substring(1, s.length - 1) }
-        s = s.replace(Regex("[¥￥$,\\s元]"), "")
+        s = s.replace(Regex("(?i)\\s*(元整|元|块|圆|人民币|RMB|CNY)\\s*$"), "")
+        s = s.replace(Regex("[¥￥$,\\s]"), "")
         val v = s.toDoubleOrNull() ?: return null
         if (v.isNaN() || v.isInfinite()) return null
         return if (negative) -abs(v) else v
@@ -315,17 +325,65 @@ object UniversalCsv {
 
     private val DATE_FORMATS = listOf(
         "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy-MM-dd",
+        "yyyy-M-d H:mm:ss", "yyyy-M-d H:mm", "yyyy-M-d",
         "yyyy/MM/dd HH:mm:ss", "yyyy/MM/dd HH:mm", "yyyy/MM/dd",
-        "yyyy年M月d日 HH:mm", "yyyy年M月d日", "yyyy.MM.dd",
+        "yyyy/M/d H:mm:ss", "yyyy/M/d H:mm", "yyyy/M/d",
+        "yyyy.M.d H:mm:ss", "yyyy.M.d H:mm", "yyyy.M.d",
+        "yyyy.MM.dd HH:mm:ss", "yyyy.MM.dd HH:mm", "yyyy.MM.dd",
+        "yyyy年M月d日 HH:mm:ss", "yyyy年M月d日 HH:mm", "yyyy年M月d日",
         "M/d/yyyy HH:mm:ss", "M/d/yyyy HH:mm", "M/d/yyyy",
-        "dd/MM/yyyy", "yyyyMMdd HH:mm:ss", "yyyyMMdd"
+        "M/d/yyyy H:mm:ss", "M/d/yyyy H:mm",
+        "dd/MM/yyyy HH:mm:ss", "dd/MM/yyyy HH:mm", "dd/MM/yyyy",
+        "yyyyMMdd HH:mm:ss", "yyyyMMddHHmmss", "yyyyMMdd"
     ).map { f -> SimpleDateFormat(f, Locale.CHINA).apply { isLenient = false; timeZone = TimeZone.getDefault() } }
 
+    /** 日期文本归一化：全角转半角、ISO 'T' 与时区、中文年月日、上午/下午换算 24 小时制 */
+    private fun normalizeDateText(raw: String): String {
+        var s = raw.trim()
+        s = buildString(s.length) {
+            for (ch in s) append(when (ch) {
+                in '０'..'９' -> '0' + (ch - '０')
+                '：' -> ':'; '／' -> '/'; '－' -> '-'; '　' -> ' '
+                else -> ch
+            })
+        }
+        s = s.replace('T', ' ')
+        s = s.replace(Regex("(?i)\\s*(UTC|Z|[+-]\\d{2}:?\\d{2})$"), "")
+        s = s.replace(Regex("(\\d{4})\\s*年\\s*(\\d{1,2})\\s*月\\s*(\\d{1,2})\\s*[日号]?"), "$1-$2-$3")
+        val pm = s.contains("下午") || s.contains("晚上") || s.contains("傍晚")
+        val am = s.contains("上午") || s.contains("凌晨") || s.contains("早上")
+        if (pm || am) {
+            s = s.replace(Regex("下午|晚上|傍晚|上午|凌晨|早上"), "").trim()
+            val m = Regex("(?<!\\d)(\\d{1,2}):(\\d{2})").find(s)
+            if (m != null) {
+                val h = m.groupValues[1].toIntOrNull() ?: 0
+                val nh = when {
+                    pm && h < 12 -> h + 12
+                    am && h == 12 -> 0
+                    else -> h
+                }
+                s = s.replaceRange(m.range, "$nh:${m.groupValues[2]}")
+            }
+        }
+        return s.replace(Regex("\\s+"), " ").trim()
+    }
+
     fun parseDate(raw: String): Long? {
-        val s = raw.trim().ifEmpty { return null }
-        // 纯数字：毫秒(13位) / 秒(10位) / Excel 序列号(<=5位)
-        if (s.matches(Regex("\\d+"))) {
-            val n = s.toLongOrNull() ?: return null
+        val s0 = raw.trim().ifEmpty { return null }
+        // 纯数字：先尝试紧凑日期（yyyyMMdd / yyyyMMddHHmmss，避免被当成时间戳），
+        // 再按毫秒(13位) / 秒(10位) / Excel 序列号(<=5位) 处理
+        if (s0.matches(Regex("\\d+"))) {
+            val n = s0.toLongOrNull() ?: return null
+            if (s0.length == 8 || s0.length == 14) {
+                val compact = s0.substring(0, 8)
+                if (compact.matches(Regex("(19|20)\\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\\d|3[01])"))) {
+                    val fmt = SimpleDateFormat(
+                        if (s0.length == 14) "yyyyMMddHHmmss" else "yyyyMMdd",
+                        Locale.CHINA
+                    ).apply { isLenient = false; timeZone = TimeZone.getDefault() }
+                    runCatching { fmt.parse(s0)?.time }.getOrNull()?.let { return it }
+                }
+            }
             return when {
                 n >= 1_000_000_000_000L -> n
                 n >= 1_000_000_000L -> n * 1000
@@ -333,20 +391,31 @@ object UniversalCsv {
                 else -> null
             }
         }
-        if (s.matches(Regex("\\d+\\.\\d+"))) {
-            val d = s.toDouble()
+        if (s0.matches(Regex("\\d+\\.\\d+"))) {
+            val d = s0.toDouble()
             if (d in 1.0..80000.0) return excelSerialToMillis(d)
         }
-        val cleaned = s.replace("上午", "AM").replace("下午", "PM").trim()
+        val cleaned = normalizeDateText(s0)
         for (fmt in DATE_FORMATS) {
             synchronized(fmt) {
                 runCatching { fmt.parse(cleaned)?.time }.getOrNull()?.let { return it }
             }
         }
-        // 12 小时制 "2024/1/5 下午3:20"
-        runCatching {
-            SimpleDateFormat("yyyy/MM/dd ah:mm", Locale.CHINA).apply { isLenient = false }.parse(cleaned)?.time
-        }.getOrNull()?.let { return it }
+        // 兜底：正则提取「年-月-日 [时:分[:秒]]」直接构造时间（如 2024-1-5 15:30:12.000 / 多余后缀）
+        val m = Regex("(\\d{4})[-/.](\\d{1,2})[-/.](\\d{1,2})(?:[ ,]+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?)?")
+            .find(cleaned)
+        if (m != null) {
+            runCatching {
+                val y = m.groupValues[1].toInt()
+                val mo = m.groupValues[2].toInt()
+                val d = m.groupValues[3].toInt()
+                val h = m.groupValues[4].toIntOrNull() ?: 0
+                val mi = m.groupValues[5].toIntOrNull() ?: 0
+                val sec = m.groupValues[6].toIntOrNull() ?: 0
+                val ldt = java.time.LocalDateTime.of(y, mo, d, h, mi, sec)
+                ldt.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+            }.getOrNull()?.let { return it }
+        }
         return null
     }
 

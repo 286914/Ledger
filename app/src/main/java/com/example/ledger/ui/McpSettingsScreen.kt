@@ -50,6 +50,7 @@ fun McpSettingsScreen(vm: AppViewModel, nav: NavHostController) {
 
     Scaffold(topBar = {
         TopAppBar(
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
             title = { Text("本地 MCP 服务") },
             navigationIcon = {
                 IconButton(onClick = { nav.popBackStack() }) {

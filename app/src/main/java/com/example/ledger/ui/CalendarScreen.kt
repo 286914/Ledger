@@ -1,14 +1,17 @@
 package com.example.ledger.ui
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -21,18 +24,26 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavHostController
 import com.example.ledger.data.RecordEntity
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import java.time.LocalDate
@@ -101,12 +112,92 @@ fun CalendarScreen(vm: AppViewModel, nav: NavHostController) {
     val pageSummaries = remember(records, ym, zone) {
         pageMonths.map { summariesFor(records, it, zone) }
     }
-    // 高度按当前月份实际行数计算，切月时用动画平滑过渡，下方模块跟随变化
-    val gridHeight by animateDpAsState(
-        targetValue = (rowsFor(ym) * 48).dp,
-        animationSpec = spring(),
-        label = "calendarGridHeight"
-    )
+    val billListState = rememberLazyListState()
+    val fullRows = rowsFor(ym)
+    val fullGridHeight = (fullRows * 48).dp
+    // 收缩满程 = 需要收起的行高之和；手指拖过这段距离，进度正好 0→1（1:1 跟手）
+    val fullCollapsePx = with(LocalDensity.current) { ((fullRows - 1) * 48).dp.toPx() }.coerceAtLeast(1f)
+    // 月份切换后行数会变（5 行 ↔ 6 行 ↔ 4 行），拖动/滚动回调是 remember/pointerInput 长生命周期闭包，
+    // 必须通过 State 读取最新值，否则会沿用首次组合时的旧行程导致拖动比例错位。
+    val fullCollapsePxState = rememberUpdatedState(fullCollapsePx)
+
+    // 日历收缩：连续进度由 Animatable 驱动，支持手指拖动跟手缩放。
+    // collapseProgress 直接决定容器高度与两层 alpha；拖动时同步累加（跟手），松手再吸附到最近端。
+    val collapseScope = rememberCoroutineScope()
+    val collapseAnim = remember { Animatable(0f) }
+    var collapseProgress by remember { mutableFloatStateOf(0f) }
+    var collapseTarget by remember { mutableFloatStateOf(0f) } // 0=展开 1=收缩
+    var collapseJob by remember { mutableStateOf<Job?>(null) }
+
+    // 手指拖动：按位移比例同步更新进度（不启动协程，保证跟手、不丢帧）
+    fun dragCollapseBy(dragPx: Float) {
+        collapseJob?.cancel()
+        val total = fullCollapsePxState.value
+        collapseProgress = (collapseProgress - dragPx / total).coerceIn(0f, 1f)
+    }
+    // 松手：平滑吸附到最近的展开/收缩端，动画放慢到 1000ms
+    fun settleCollapse(target: Float? = null) {
+        val to = target ?: (if (collapseProgress > 0.5f) 1f else 0f)
+        if (collapseTarget == to && collapseJob?.isActive == true) return
+        collapseTarget = to
+        collapseJob?.cancel()
+        collapseJob = collapseScope.launch {
+            collapseAnim.snapTo(collapseProgress)
+            collapseAnim.animateTo(to, tween(1000, easing = FastOutSlowInEasing)) {
+                collapseProgress = value
+            }
+        }
+    }
+
+    // 账单列表滚动：按手指位移量逐帧跟手收缩/展开日历，而不是触发一次性动画。
+    // 向上滑先收缩日历（消费位移，账单暂不滚），收缩满后账单才滚；向下滑反之先展开。
+    val collapseConnection = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                val dy = available.y
+                val total = fullCollapsePxState.value
+                return when {
+                    // 向上滑 + 日历还没收缩满 → 用位移跟手收缩
+                    dy < 0f && collapseProgress < 1f -> {
+                        val needPx = (1f - collapseProgress) * total
+                        val consumePx = minOf(-dy, needPx)
+                        collapseJob?.cancel()
+                        collapseProgress = (collapseProgress + consumePx / total).coerceIn(0f, 1f)
+                        Offset(0f, -consumePx)
+                    }
+                    // 向下滑 + 日历还没展开满 → 用位移跟手展开
+                    dy > 0f && collapseProgress > 0f -> {
+                        val needPx = collapseProgress * total
+                        val consumePx = minOf(dy, needPx)
+                        collapseJob?.cancel()
+                        collapseProgress = (collapseProgress - consumePx / total).coerceIn(0f, 1f)
+                        Offset(0f, consumePx)
+                    }
+                    else -> Offset.Zero
+                }
+            }
+
+            // 手指离开后吸附到最近端（slow fling 也会走到这里）
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                settleCollapse()
+                return Velocity.Zero
+            }
+        }
+    }
+    val selectedRow = if (selectedDate.year == ym.year && selectedDate.monthValue == ym.monthValue) {
+        val leading = ym.atDay(1).dayOfWeek.value % 7
+        (leading + selectedDate.dayOfMonth - 1) / 7
+    } else 0
+    // 收缩几何（方案 A：整块网格上移，选中行顶到窗口顶部 —— 与参考录屏一致）：
+    //   窗口高度从整月(fullRows*48)收缩到一行(48dp)；网格整体上移 selectedRow*48*p，
+    //   p=1 时选中行正好落在窗口顶部、独占 48dp（在表头正下方）。
+    //   选中行在窗口内的 y = selectedRow*48*(1-p)，始终落在 [0, windowHeight-48]，绝不空白。
+    //   上方行随网格上移移出上沿、下方行随窗口收矮被裁掉，全程排版不压缩、跟手。
+    val windowHeight = fullGridHeight - (fullGridHeight - DAY_CELL_HEIGHT) * collapseProgress
+    // 网格上移量（px）：选中行索引 × 行高 × 进度；收缩到底时选中行精确落在窗口顶部。
+    // 用自定义 layout 自行测量与放置（见下方网格容器），完全掌控位置，
+    // 不依赖 requiredHeight/offset 等修饰符的约束协商行为。
+    val gridShiftPx = with(LocalDensity.current) { (selectedRow * 48 * collapseProgress).dp.roundToPx() }
     val pageWidth = screenWidthDp - 32.dp
     LaunchedEffect(ym) {
         if (ym.year != selectedDate.year || ym.monthValue != selectedDate.monthValue) {
@@ -127,8 +218,10 @@ fun CalendarScreen(vm: AppViewModel, nav: NavHostController) {
     val dayExpense = dayRecs.filter { it.type == 0 }.sumOf { it.amount }
     val dayIncome = dayRecs.filter { it.type == 1 }.sumOf { it.amount }
 
-    Scaffold(topBar = {
+    Scaffold(containerColor = androidx.compose.ui.graphics.Color.Transparent, topBar = {
         TopAppBar(
+            colors = TopAppBarDefaults.topAppBarColors(
+                containerColor = androidx.compose.ui.graphics.Color.Transparent),
             title = {
                 Row(
                     modifier = Modifier.clickable { showMonthPicker = true },
@@ -149,39 +242,55 @@ fun CalendarScreen(vm: AppViewModel, nav: NavHostController) {
             }
         )
     }) { pad ->
-        Column(Modifier.padding(pad)) {
-            // ---------- 月度汇总 ----------
+        Column(Modifier.fillMaxSize().padding(pad)) {
+            // ---------- 月度汇总：固定在顶部，不参与滚动，也不会跟着日历收缩 ----------
             WhiteCard(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
                     Text("收 ${plainMoney(monthIncome)}", color = incomeGreen,
-                        style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
                     Text("支 ${plainMoney(monthExpense)}", color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
                     Text("余 ${plainMoney(monthIncome - monthExpense)}",
-                        style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
                 }
             }
 
-            // ---------- 月历网格（无白底，与页面背景同色） ----------
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+            // ---------- 月历网格：上下拖动即可收缩/展开，与账单有无无关 ----------
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures(
+                            onDragStart = { collapseJob?.cancel() },
+                            onDragEnd = { settleCollapse() },
+                            onDragCancel = { settleCollapse() }
+                        ) { _, dragAmount ->
+                            // 跟手缩放：向上拖( dragAmount<0 )收缩↑，向下拖展开↓
+                            dragCollapseBy(dragAmount)
+                        }
+                    }
+            ) {
                 Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                    Row(Modifier.fillMaxWidth()) {
+                    // 星期表头：固定显示，不随收缩消失，也不跟着日期上下滚动
+                    Row(Modifier.fillMaxWidth().height(20.dp)) {
                         listOf("日", "一", "二", "三", "四", "五", "六").forEach {
                             Text(it, modifier = Modifier.weight(1f), textAlign = TextAlign.Center,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.outline)
                         }
                     }
-                    Spacer(Modifier.height(2.dp))
-                // 三页连续平移：上月/本月/下月同时渲染在 [-1,0,+1] 三个位置，随 offset 整体移动。
-                // 视口内任何时刻都有网格填充，切月无空白；松手吸附到最近整页后重置基准。
+                // 裁剪窗口：高度从整月收缩到选中行这一行（48dp）。
+                // 根因（已在真机与 Compose 源码确认）：子内容若用 requiredHeight 声明 240dp、
+                // 而父窗口只有 48dp，Compose 会把超出约束的内容自动居中放置，
+                // 产生 (240-48)/2 = 96dp = 2 行的固定偏移（选第 4 行时直接移出窗口变空白）。
+                // 因此这里用 Box + 自定义 layout：网格按无界高度自然测量，
+                // 由 layout 自己报告窗口高度并把网格放到 -gridShiftPx 处，物理上不可能错位。
                 Box(
-                    Modifier
+                    modifier = Modifier
                         .fillMaxWidth()
-                        .height(gridHeight)
+                        .height(windowHeight)
                         .clipToBounds()
                         .pointerInput(Unit) {
                             detectHorizontalDragGestures(
@@ -192,15 +301,13 @@ fun CalendarScreen(vm: AppViewModel, nav: NavHostController) {
                                 },
                                 onDragEnd = {
                                     val cur = dragPages
-                                    // 快速轻扫：末段速度够快，即使距离不够也翻页
                                     val fling = kotlin.math.abs(lastVelocity) > 1.2f && kotlin.math.abs(cur) > 0.04f
                                     val target = when {
-                                        cur < -0.18f || (fling && lastVelocity < 0f) -> -1f  // 左滑 → 下一月
-                                        cur > 0.18f || (fling && lastVelocity > 0f) -> 1f   // 右滑 → 上一月
+                                        cur < -0.18f || (fling && lastVelocity < 0f) -> -1f
+                                        cur > 0.18f || (fling && lastVelocity > 0f) -> 1f
                                         else -> 0f
                                     }
                                     settleJob = swipeScope.launch {
-                                        // 单一状态源：动画直接驱动 dragPages，无双状态叠加跳变
                                         Animatable(cur).animateTo(target, spring()) { dragPages = value }
                                         dragPages = 0f
                                         when {
@@ -216,10 +323,8 @@ fun CalendarScreen(vm: AppViewModel, nav: NavHostController) {
                                     }
                                 }
                             ) { _, dx ->
-                                // 同步累加，不启动协程：每帧位移立即生效，完全跟手、不丢帧
                                 val step = dx / screenWidthPx
                                 dragPages = (dragPages + step).coerceIn(-1f, 1f)
-                                // 记录最近一帧速度（屏/秒），做轻度平滑避免抖动误判
                                 val now = System.currentTimeMillis()
                                 val dt = (now - lastDragAt).coerceAtLeast(8L)
                                 lastDragAt = now
@@ -228,50 +333,76 @@ fun CalendarScreen(vm: AppViewModel, nav: NavHostController) {
                             }
                         }
                 ) {
-                    // 三页并排：索引 0=上月 1=本月 2=下月，位置 = (index-1 - pageOffset) * 屏宽
-                    pageMonths.forEachIndexed { index, month ->
-                        // 相邻页只做视觉占位：不算法农历、不可点击，降低首屏与翻页的组件开销
-                        val isCenter = index == 1
-                        CalendarGrid(
-                            yearMonth = month,
-                            summaries = pageSummaries[index],
-                            selectedDate = if (isCenter) selectedDate else LocalDate.MIN,
-                            today = if (isCenter) today else LocalDate.MIN,
-                            interactive = isCenter,
-                            modifier = Modifier
-                                .width(pageWidth)
-                                .graphicsLayer {
-                                    translationX = ((index - 1) + dragPages) * screenWidthPx
-                                },
-                            onSelect = { selectedDate = it }
-                        )
+                    // 网格按无界高度自然测量（整月 240dp），不向窗口压扁：
+                    // 由 layout 精确报告「窗口高度」，并把网格放到 y = -gridShiftPx 处。
+                    // 这样窗口顶部对应的网格行号恒为 gridShiftPx / 行高 = selectedRow × 进度，
+                    // 收缩到底正好显示选中行，不受任何约束协商/自动居中影响。
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .layout { measurable, constraints ->
+                                val placeable = measurable.measure(
+                                    Constraints(
+                                        minWidth = constraints.minWidth,
+                                        maxWidth = constraints.maxWidth,
+                                        minHeight = 0,
+                                        maxHeight = Constraints.Infinity
+                                    )
+                                )
+                                val winPx = constraints.maxHeight
+                                layout(placeable.width, winPx) {
+                                    placeable.placeRelative(0, -gridShiftPx)
+                                }
+                            }
+                    ) {
+                        pageMonths.forEachIndexed { index, month ->
+                            val isCenter = index == 1
+                            CalendarGrid(
+                                yearMonth = month,
+                                summaries = pageSummaries[index],
+                                selectedDate = if (isCenter) selectedDate else LocalDate.MIN,
+                                today = if (isCenter) today else LocalDate.MIN,
+                                interactive = isCenter,
+                                modifier = Modifier
+                                    .width(pageWidth)
+                                    .offset {
+                                        IntOffset((((index - 1) + dragPages) * screenWidthPx).toInt(), 0)
+                                    },
+                                onSelect = { selectedDate = it }
+                            )
+                        }
                     }
                 }
                 }
             }
 
-            // ---------- 当日汇总 ----------
+            // ---------- 当日汇总：固定在日历下方，不参与滚动 ----------
             WhiteCard(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("${selectedDate.monthValue}月${selectedDate.dayOfMonth}日",
-                        style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         Text("收 ${plainMoney(dayIncome)}", color = incomeGreen,
-                            style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
                         Text("支 ${plainMoney(dayExpense)}", color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
                         Text("余 ${plainMoney(dayIncome - dayExpense)}",
-                            style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
                     }
                 }
             }
 
-            // ---------- 当日账单卡片 ----------
-            LazyColumn(Modifier.fillMaxSize()) {
+            // ---------- 当日账单：独立滚动，手势驱动日历收缩 ----------
+            LazyColumn(
+                Modifier.fillMaxWidth().weight(1f).nestedScroll(collapseConnection),
+                state = billListState,
+                // 底部留白直接由 contentPadding 精确给定，换设备/换导航模式时与悬浮胶囊保持固定间距
+                contentPadding = PaddingValues(bottom = MainBottomSpace)
+            ) {
                 if (dayRecs.isEmpty()) {
                     item {
                         WhiteCard(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
@@ -292,11 +423,12 @@ fun CalendarScreen(vm: AppViewModel, nav: NavHostController) {
                                     rec = rec,
                                     cat = cat,
                                     label = label,
-                                    onClick = { nav.navigate("recordDetail/${rec.id}") }
+                                    onClick = { nav.navigate("recordDetail/${rec.id}") },
+                                    larger = true
                                 )
                                 if (i < dayRecs.lastIndex) {
                                     HorizontalDivider(
-                                        Modifier.padding(start = 52.dp, end = 12.dp),
+                                        Modifier.padding(start = 58.dp, end = 12.dp),
                                         thickness = 0.5.dp,
                                         color = MaterialTheme.colorScheme.outline.copy(0.1f)
                                     )
@@ -305,7 +437,6 @@ fun CalendarScreen(vm: AppViewModel, nav: NavHostController) {
                         }
                     }
                 }
-                item { Spacer(Modifier.height(12.dp)) }
             }
         }
     }
@@ -341,8 +472,9 @@ private fun CalendarGrid(
     val cells = leading + daysInMonth
     val rows = (cells + 6) / 7
 
+    // 所有行保持完整 48dp 排版，不压缩内容；收缩由外层裁剪窗口 + 整块平移实现
     Column(modifier) {
-        repeat(rows) { r ->
+        (0 until rows).forEach { r ->
             Row(Modifier.fillMaxWidth()) {
                 repeat(7) { c ->
                     val index = r * 7 + c
@@ -377,8 +509,13 @@ private fun DayCell(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    // 选中用浅色容器，避免深色块压过金额
-    val bg = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
+    // 选中色：在淡蓝容器基础上混入少量主色稍微加深，自动适配明暗主题
+    val selectedBg = androidx.compose.ui.graphics.lerp(
+        MaterialTheme.colorScheme.primaryContainer,
+        MaterialTheme.colorScheme.primary,
+        0.18f
+    )
+    val bg = if (selected) selectedBg else Color.Transparent
     val fg = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
              else MaterialTheme.colorScheme.onSurface
     val outline = if (selected) MaterialTheme.colorScheme.onPrimaryContainer.copy(0.55f)
@@ -394,8 +531,8 @@ private fun DayCell(
         else -> 8.5.sp
     }
     val hasBill = summary != null
-    // 相邻页不算法农历（ICU 换算较重），只在中央可交互页计算
-    val lunar = if (interactive) com.example.ledger.data.LunarUtil.dayName(date) else ""
+    // 相邻页不算农历（ICU 换算较重），只在中央可交互页计算；优先显示节日/节气，否则农历
+    val lunar = if (interactive) com.example.ledger.data.LunarUtil.dayLabel(date) else ""
     val cellMod = if (interactive) {
         modifier.height(DAY_CELL_HEIGHT).padding(1.dp).clip(RoundedCornerShape(8.dp))
             .background(bg).clickable(onClick = onClick)

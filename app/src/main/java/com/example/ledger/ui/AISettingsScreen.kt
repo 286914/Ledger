@@ -40,6 +40,7 @@ fun AISettingsScreen(vm: AppViewModel, nav: NavHostController, initialTab: Int =
 
     Scaffold(topBar = {
         TopAppBar(
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
             title = { Text("AI 识别设置") },
             navigationIcon = {
                 IconButton(onClick = { nav.popBackStack() }) {

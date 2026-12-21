@@ -52,6 +52,27 @@ class AppPrefs(context: Context) {
     fun expirySoonDays(): Int = sp.getInt(KEY_EXPIRY_SOON_DAYS, 30)
     fun setExpirySoonDays(v: Int) = sp.edit().putInt(KEY_EXPIRY_SOON_DAYS, v).apply()
 
+    // ---------- 物品消息提醒（铃铛角标 / 消息中心已读状态） ----------
+    /** 已读消息 key 集合 */
+    fun itemNoticeReadKeys(): Set<String> =
+        sp.getStringSet(KEY_ITEM_NOTICE_READ, emptySet()) ?: emptySet()
+
+    /** 标记消息已读（与已有已读集合取并集，避免清掉旧记录） */
+    fun markItemNoticesRead(keys: Collection<String>) {
+        if (keys.isEmpty()) return
+        sp.edit().putStringSet(KEY_ITEM_NOTICE_READ, itemNoticeReadKeys() + keys).apply()
+    }
+
+    /** 消息首次出现时间：同一条消息保持首次时间，不随每次进入页面变化 */
+    fun rememberItemNoticeFirstAt(key: String): Long {
+        val k = KEY_ITEM_NOTICE_AT_PREFIX + key
+        val existing = if (sp.contains(k)) sp.getLong(k, 0L) else 0L
+        if (existing > 0) return existing
+        val now = System.currentTimeMillis()
+        sp.edit().putLong(k, now).apply()
+        return now
+    }
+
     /** 今日已自动同步次数（跨天自动归零） */
     fun todaySyncCount(): Int {
         val today = LocalDate.now().toString()
@@ -81,5 +102,7 @@ class AppPrefs(context: Context) {
         private const val KEY_SYNC_DATE = "sync_count_date"
         private const val KEY_SYNC_COUNT = "sync_count_today"
         private const val KEY_EXPIRY_SOON_DAYS = "expiry_soon_days"
+        private const val KEY_ITEM_NOTICE_READ = "item_notice_read_keys"
+        const val KEY_ITEM_NOTICE_AT_PREFIX = "item_notice_at_"
     }
 }

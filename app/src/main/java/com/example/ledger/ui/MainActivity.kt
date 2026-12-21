@@ -34,6 +34,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.*
 import androidx.navigation.compose.*
 import com.example.ledger.ui.theme.LedgerTheme
+import com.example.ledger.ui.theme.MainNavBackground
+import dev.chrisbanes.haze.HazeDefaults
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.haze
+import dev.chrisbanes.haze.hazeChild
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -173,24 +178,29 @@ fun LedgerApp(vm: AppViewModel = viewModel()) {
     val showFab = route in setOf("home", "calendar", "stats", "items") && !(route == "home" && homeSelecting) && !(route == "items" && itemSelecting)
     val itemFabRoutes = route == "items"
     LedgerTheme(themeMode) {
+        val isDarkBg = when (themeMode) {
+            2 -> true
+            1 -> false
+            else -> androidx.compose.foundation.isSystemInDarkTheme()
+        }
+        // 毛玻璃状态：内容层用 haze 标记为模糊源，悬浮导航条用 hazeChild 采样其后内容做背景模糊
+        val hazeState = remember { HazeState() }
+        val hazeStyle = HazeDefaults.style(
+            tint = Color.White.copy(alpha = 0.16f),
+            blurRadius = 18.dp,
+            noiseFactor = 0.06f,
+        )
+        Box(Modifier.fillMaxSize()) {
+            // ===== 模糊源层：背景 + 主内容，滚动的账单会被导航条采样模糊 =====
+            Box(Modifier.fillMaxSize().haze(hazeState, hazeStyle)) {
+            if (route in mainRoutes) MainNavBackground(isDarkBg)
+            else Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
         Scaffold(
-            // 只让外层消费底部导航栏 insets；状态栏交由各页面 TopAppBar 处理，
-            // 避免双层 Scaffold 各消费一次状态栏高度导致顶部出现大片空白（Android 15 edge-to-edge）
-            contentWindowInsets = WindowInsets.navigationBars,
-            bottomBar = {
-                if (showBottomBar) {
-                    // 悬浮白色圆角胶囊导航（参考图样式），底部 inset 已由 Scaffold 消费
-                    Surface(
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                        shape = RoundedCornerShape(28.dp),
-                        color = Color.White,
-                        shadowElevation = 8.dp,
-                        tonalElevation = 0.dp
-                    ) {
-                        BottomBar(nav)
-                    }
-                }
-            },
+            containerColor = Color.Transparent,
+            // 统一在这里按 systemBars 底部 inset 给内容让出系统导航条/手势条高度（只取 bottom，顶部仍由各页 TopAppBar 处理）。
+            // 用 systemBars 而不是 navigationBars：部分机型手势模式下 navigationBars.bottom=0、
+            // 但 systemBars.bottom 仍是手势区高度，两者混用会导致换设备后内容与胶囊的距离不一致。
+            contentWindowInsets = WindowInsets.systemBars.only(WindowInsetsSides.Bottom),
             floatingActionButton = {
                 if (showFab) {
                     FloatingActionButton(
@@ -198,20 +208,27 @@ fun LedgerApp(vm: AppViewModel = viewModel()) {
                             if (itemFabRoutes) nav.navigate("itemEdit/0")
                             else showAddSheet = true
                         },
-                        shape = CircleShape
+                        shape = CircleShape,
+                        // 系统导航条/手势条的抬升已由外层 Scaffold 的 contentWindowInsets 自动计入；
+                        // Scaffold 自身还会给 FAB 留 16dp，所以这里取 间距 - 16dp，让 FAB 底边恒在胶囊顶边上方 8dp
+                        modifier = Modifier
+                            .padding(bottom = MainBottomBarMargin + MainBottomBarHeight + MainBottomBarGap - 16.dp)
                     ) {
                         Icon(Icons.Filled.Add, if (itemFabRoutes) "添加物品" else "记一笔")
                     }
                 }
             }
         ) { pad ->
-            NavHost(nav, startDestination = "home", Modifier.padding(pad)) {
+            // 消费掉外层已让出的底部 inset，避免各页面自己的 Scaffold 再按 systemBars 叠加一次（换设备后留白忽大忽小的根因）
+            Box(Modifier.fillMaxSize().padding(pad).consumeWindowInsets(pad)) {
+            NavHost(nav, startDestination = "home") {
                 composable("home") {
                     HomeScreen(vm, nav, onSelectModeChange = { homeSelecting = it })
                 }
                 composable("search") { SearchScreen(vm, nav) }
                 composable("calendar") { CalendarScreen(vm, nav) }
                 composable("items") { ItemListScreen(vm, nav, onSelectModeChange = { itemSelecting = it }) }
+                composable("itemNotices") { ItemNoticeScreen(vm, nav) }
                 composable(
                     "itemEdit/{id}?fromRecord={fromRecord}",
                     arguments = listOf(
@@ -294,6 +311,7 @@ fun LedgerApp(vm: AppViewModel = viewModel()) {
                     )
                 }
             }
+            } // content Box 结束
 
             if (showAddSheet) {
                 AddBillSheet(
@@ -304,6 +322,32 @@ fun LedgerApp(vm: AppViewModel = viewModel()) {
                 )
             }
         }
+            } // 模糊源层 Box 结束
+
+            // ===== 悬浮毛玻璃导航条：hazeChild 采样身后账单内容做背景模糊 =====
+            if (showBottomBar) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        // 与内容区消费的 inset 保持同一来源（systemBars 底部），
+                        // 首页内容与胶囊的相对间距因此不随设备和导航模式变化
+                        .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Bottom))
+                        .padding(start = 20.dp, end = 20.dp, bottom = MainBottomBarMargin)
+                        .hazeChild(
+                            hazeState,
+                            shape = RoundedCornerShape(28.dp),
+                        )
+                        // 高亮描边：勾出玻璃胶囊轮廓，提升晶莹质感
+                        .border(
+                            width = 1.6.dp,
+                            color = Color.White.copy(alpha = 0.95f),
+                            shape = RoundedCornerShape(28.dp)
+                        )
+                ) {
+                    BottomBar(nav)
+                }
+            }
+        } // 全屏 Box 结束
     }
 }
 
@@ -391,15 +435,19 @@ private fun BottomBar(nav: NavHostController) {
         Triple("settings", Icons.Filled.Settings, "设置")
     )
     Row(
-        Modifier.fillMaxWidth().height(68.dp),
+        Modifier.fillMaxWidth().height(MainBottomBarHeight),
         verticalAlignment = Alignment.CenterVertically
     ) {
         tabs.forEach { (target, icon, label) ->
             val selected = route == target
             Column(
-                Modifier.weight(1f).height(68.dp)
+                Modifier.weight(1f).height(MainBottomBarHeight)
                     .clip(RoundedCornerShape(14.dp))
-                    .clickable { switchTab(target) }
+                    // 取消点击水波纹/按压高亮：默认 indication 会画出圆角方块阴影并溢出胶囊边界
+                    .clickable(
+                        interactionSource = null,
+                        indication = null
+                    ) { switchTab(target) }
                     .padding(horizontal = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
@@ -408,14 +456,14 @@ private fun BottomBar(nav: NavHostController) {
                     Modifier.fillMaxWidth(0.82f).height(32.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(
-                            if (selected) MaterialTheme.colorScheme.secondaryContainer
+                            if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                             else Color.Transparent
                         ),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         icon, null, Modifier.size(22.dp),
-                        tint = if (selected) MaterialTheme.colorScheme.onSecondaryContainer
+                        tint = if (selected) MaterialTheme.colorScheme.primary
                         else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -479,9 +527,10 @@ fun HomeScreen(
     // 多选状态下按系统返回键先退出多选，而不是直接退出应用
     BackHandler(enabled = selectMode) { exitSelect() }
 
-    Scaffold(topBar = {
+    Scaffold(containerColor = Color.Transparent, topBar = {
         if (selectMode) {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                 title = { Text("已选 ${selected.size} 项") },
                 navigationIcon = {
                     IconButton(onClick = { exitSelect() }) {
@@ -491,6 +540,7 @@ fun HomeScreen(
             )
         } else {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                 title = {
                     Box {
                         TextButton(onClick = { bookMenu = true }) {
@@ -537,27 +587,31 @@ fun HomeScreen(
             )
         }
     }) { pad ->
-        LazyColumn(Modifier.padding(pad)) {
+        // 底部留白直接由 contentPadding 精确给定，避免尾部 Spacer 再被间距/内边距叠加
+        LazyColumn(
+            Modifier.padding(pad),
+            contentPadding = PaddingValues(bottom = MainBottomSpace)
+        ) {
             if (!selectMode) {
                 item {
                     // 白色圆角卡片承载本月汇总，紧凑单行
                     WhiteCard(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                         Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                             horizontalArrangement = Arrangement.SpaceEvenly,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("本月支出", style = MaterialTheme.typography.labelSmall,
+                                Text("本月支出", style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.outline)
                                 Text(money(stats.expense), fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.error, fontSize = 16.sp)
+                                    color = MaterialTheme.colorScheme.error, fontSize = 20.sp)
                             }
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("本月收入", style = MaterialTheme.typography.labelSmall,
+                                Text("本月收入", style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.outline)
                                 Text(money(stats.income), fontWeight = FontWeight.Bold,
-                                    color = billIncomeGreen, fontSize = 16.sp)
+                                    color = billIncomeGreen, fontSize = 20.sp)
                             }
                         }
                         HorizontalDivider(
@@ -566,12 +620,13 @@ fun HomeScreen(
                             color = MaterialTheme.colorScheme.outline.copy(0.1f)
                         )
                         Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                             horizontalArrangement = Arrangement.Center
                         ) {
                             Text("结余 ${money(stats.income - stats.expense)}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.outline)
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary)
                         }
                     }
                 }
@@ -601,11 +656,12 @@ fun HomeScreen(
                                 selectMode = selectMode,
                                 onSelect = { toggleSelect(rec.id) },
                                 onClick = { nav.navigate("recordDetail/${rec.id}") },
-                                onLongClick = { enterSelect(rec.id) }
+                                onLongClick = { enterSelect(rec.id) },
+                                larger = true
                             )
                             if (i < items.lastIndex) {
                                 HorizontalDivider(
-                                    Modifier.padding(start = 52.dp, end = 12.dp),
+                                    Modifier.padding(start = 58.dp, end = 12.dp),
                                     thickness = 0.5.dp,
                                     color = MaterialTheme.colorScheme.outline.copy(0.1f)
                                 )
@@ -621,7 +677,6 @@ fun HomeScreen(
                         textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.outline)
                 }
             }
-            item { Spacer(Modifier.height(12.dp)) }
         }
     }
 }

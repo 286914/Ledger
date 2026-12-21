@@ -76,6 +76,7 @@ fun UpdateScreen(nav: NavHostController) {
     Scaffold(
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 title = { Text("检查更新") },
                 navigationIcon = {
                     IconButton(onClick = { nav.popBackStack() }) {
@@ -309,12 +310,12 @@ fun UpdateScreen(nav: NavHostController) {
 
 /** 当前版本内置的功能说明（随版本手动维护）。 */
 private val CURRENT_FEATURES = listOf(
-    "v1.0.0 正式版：账单与记物双核心模块完整可用",
-    "AI 识图 / 文本识别记账，自动识别金额、商户、分类，优先取付款时间",
-    "识别页卡片式分类选择，支持就地新增一、二级分类",
-    "物品有效期、保修、临期提醒与日均成本统计",
-    "统计图表、日历视图、多选管理与批量操作",
-    "本地备份、CSV/Excel 导入导出、WebDAV 云同步、本地 MCP 服务",
-    "GitHub 在线检查更新，支持增量更新节省流量",
-    "统一白色圆弧卡片风格，长文本多行自适应，时间滚轮精确跟手"
+    "v1.1.0 正式版：悬浮毛玻璃导航 + 淡蓝渐变背景，跟随账单内容实时模糊",
+    "日历支持上下拖动跟手收缩，选中行顶到星期表头下方，1000ms 吸附不回弹",
+    "记物新增消息提醒、排序、筛选与三种显示方式，支持农历中文日期选择器",
+    "物品内置分类调整为 6 类，数据库平滑迁移，自定义分类与物品不丢失",
+    "各页面底部留白按系统手势条自适应，换设备/导航模式不再遮挡内容",
+    "导入解析统计更准确：解析总数、有误条数、跳过笔数一目了然",
+    "统计分类图标与饼图同色、深浅文字自适应，设置页恢复白色圆弧卡片",
+    "修复日历收缩错行、点击阴影、分组 key 冲突、降序空值置顶等问题"
 )
