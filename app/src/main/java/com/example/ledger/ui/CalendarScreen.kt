@@ -401,7 +401,7 @@ fun CalendarScreen(vm: AppViewModel, nav: NavHostController) {
                 Modifier.fillMaxWidth().weight(1f).nestedScroll(collapseConnection),
                 state = billListState,
                 // 底部留白直接由 contentPadding 精确给定，换设备/换导航模式时与悬浮胶囊保持固定间距
-                contentPadding = PaddingValues(bottom = MainBottomSpace)
+                contentPadding = PaddingValues(bottom = mainBottomSpace())
             ) {
                 if (dayRecs.isEmpty()) {
                     item {

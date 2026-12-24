@@ -60,8 +60,12 @@ fun ScanReceiptScreen(vm: AppViewModel, nav: NavHostController) {
             val r = runCatching { vm.recognizeImage(bitmap) }
             busy = false
             r.onSuccess { bill ->
-                draft.applyBill(bill, cats)
-                hint = if (bill.amount == null) "没识别到金额，请手动填写后保存" else "识别完成，请核对信息"
+                // 自动分类匹配规则优先于 AI 建议分类，并按规则备注写法填充备注
+                val rule = vm.merchantRules.matchRule(bill.merchant, bill.goodsDesc, bill.type, cats)
+                draft.applyBill(bill, cats, rule)
+                hint = if (bill.amount == null) "没识别到金额，请手动填写后保存"
+                    else if (rule != null) "识别完成，已按自动分类匹配规则分类并填写备注，请核对"
+                    else "识别完成，请核对信息"
             }.onFailure { e ->
                 hint = "识别失败：${e.message}"
             }
@@ -105,7 +109,7 @@ fun ScanReceiptScreen(vm: AppViewModel, nav: NavHostController) {
                 }
             },
             actions = {
-                IconButton(onClick = { nav.navigate("aiSettings/0") }) {
+                IconButton(onClick = { nav.navigate("visionModelConfig") }) {
                     Icon(Icons.Filled.Settings, "AI 识别设置")
                 }
             }

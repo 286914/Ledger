@@ -119,7 +119,10 @@ fun CategoryPickerCard(
     selected: Long,
     onPick: (Long) -> Unit,
     onAddCategory: (parentId: Long) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    // 点击"有二级的一级分类"时：展开其二级并把选中项同步到该一级（不关闭弹窗）。
+    // 让勾选、高亮、二级列表始终指向同一个分类，避免"勾在餐饮却显示交通二级"。
+    onExpandSelect: (Long) -> Unit = {}
 ) {
     val parents = cats.filter { it.type == type && it.parentId == 0L }
     val selectedCat = cats.find { it.id == selected }
@@ -170,10 +173,14 @@ fun CategoryPickerCard(
                                 ) { onAddCategory(0L) }
                             } else {
                                 val hasChildren = cats.any { it.parentId == c.id }
-                                val isSelected = selected == c.id || expandedParent == c.id
+                                // 淡绿高亮 = 当前展开的组（expandedParent，唯一一个）；
+                                // 勾选角标 = 真正选中的项（selected）。点一级时会把 selected 同步到展开项，
+                                // 因此勾、高亮、二级列表始终指向同一个分类，不会出现两个淡绿或勾错行。
+                                val isFocus = expandedParent == c.id
                                 PickerTile(
                                     name = c.name, icon = c.icon,
-                                    selected = isSelected, hasChildren = hasChildren,
+                                    selected = isFocus, showCheck = selected == c.id,
+                                    hasChildren = hasChildren,
                                     selectedColor = green, bg = glyphBg, fg = glyphFg, dot = dot,
                                     size = 42.dp,
                                     modifier = Modifier
@@ -181,8 +188,10 @@ fun CategoryPickerCard(
                                         .height(tileHeight)
                                 ) {
                                     if (hasChildren && expandedParent != c.id) {
-                                        // 有二级：先展开，不关闭（与手动记账一致）
+                                        // 有二级且未展开：展开它，并把选中项同步到该一级（不关闭弹窗），
+                                        // 让勾、高亮、二级列表三者一致。
                                         expandedParent = c.id
+                                        onExpandSelect(c.id)
                                     } else {
                                         onPick(c.id)
                                     }
@@ -339,6 +348,7 @@ private fun PickerTile(
     icon: String?,
     selected: Boolean,
     hasChildren: Boolean,
+    showCheck: Boolean = selected,
     selectedColor: Color,
     bg: Color,
     fg: Color,
@@ -368,7 +378,7 @@ private fun PickerTile(
                         .align(Alignment.BottomEnd)
                 )
             }
-            if (selected) {
+            if (showCheck) {
                 Box(
                     Modifier.size(16.dp).clip(CircleShape).background(selectedColor)
                         .align(Alignment.TopEnd),
@@ -384,8 +394,8 @@ private fun PickerTile(
             style = MaterialTheme.typography.labelMedium,
             fontSize = 11.sp,
             maxLines = 1,
-            color = if (selected) selectedColor else MaterialTheme.colorScheme.onSurface,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+            color = if (showCheck) selectedColor else MaterialTheme.colorScheme.onSurface,
+            fontWeight = if (showCheck) FontWeight.Bold else FontWeight.Normal
         )
     }
 }

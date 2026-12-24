@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -19,13 +20,16 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 
 @Composable
 fun LedgerTheme(
     themeMode: Int = 0,  // 0=跟随系统 1=浅色 2=深色
+    fontScale: Float = 1f, // 应用内字体缩放（只缩放 sp，不改 dp 尺寸）
     content: @Composable () -> Unit
 ) {
     val dark = when (themeMode) {
@@ -92,7 +96,14 @@ fun LedgerTheme(
         large = RoundedCornerShape(20.dp),
         extraLarge = RoundedCornerShape(28.dp)
     )
-    MaterialTheme(colorScheme = colorScheme, shapes = shapes, content = content)
+    // 用 LocalDensity 的 fontScale 只放大 sp 文本，页面 dp 尺寸与间距保持不变，
+    // 与系统「字体大小」行为一致；切换档位立即重组生效，无需重启 App。
+    val density = LocalDensity.current
+    CompositionLocalProvider(
+        LocalDensity provides Density(density.density, fontScale)
+    ) {
+        MaterialTheme(colorScheme = colorScheme, shapes = shapes, content = content)
+    }
 }
 
 /**

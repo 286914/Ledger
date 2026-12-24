@@ -104,9 +104,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val webDavStore = WebDavConfigStore(app)
     private val visionStore = VisionConfigStore(app)
     private val textVisionStore = TextVisionConfigStore(app)
-    private val sharedPromptStore = SharedPromptStore(app)
     private val customProviderStore = CustomProviderStore(app)
     private val appPrefs = AppPrefs(app)
+    /** 商家备注 → 固定分类规则（本机存储，识别时自动套用） */
+    val merchantRules = MerchantRuleStore(app)
 
     // ---------- 全屏分类选择页回传（type + 分类id）----------
     // 用 StateFlow 而非 SharedFlow：跳转全屏分类页时调用方订阅会销毁，
@@ -141,6 +142,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setStatRollUpToParent(v: Boolean) {
         appPrefs.setStatRollUpToParent(v)
         _statRollUpToParent.value = v
+    }
+
+    /** 明细列表是否显示账单时间（HH:mm） */
+    private val _showBillTime = MutableStateFlow(appPrefs.showBillTime())
+    val showBillTime: StateFlow<Boolean> = _showBillTime.asStateFlow()
+    fun setShowBillTime(v: Boolean) {
+        appPrefs.setShowBillTime(v)
+        _showBillTime.value = v
+    }
+
+    /** 底部导航栏是否显示文字标签 */
+    private val _showNavLabels = MutableStateFlow(appPrefs.showNavLabels())
+    val showNavLabels: StateFlow<Boolean> = _showNavLabels.asStateFlow()
+    fun setShowNavLabels(v: Boolean) {
+        appPrefs.setShowNavLabels(v)
+        _showNavLabels.value = v
+    }
+
+    /** 应用内字体大小档位：0=小 1=标准 2=大 3=超大 4=特大 */
+    private val _fontScaleLevel = MutableStateFlow(appPrefs.fontScaleLevel())
+    val fontScaleLevel: StateFlow<Int> = _fontScaleLevel.asStateFlow()
+    fun setFontScaleLevel(v: Int) {
+        appPrefs.setFontScaleLevel(v)
+        _fontScaleLevel.value = v
     }
 
     // ---------- 自动同步开关（账单/记物各有：改动自动同步 + 退出前自动同步） ----------
@@ -190,15 +215,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun requestOpenItem(id: Long) { _openItemRequest.value = id }
     fun consumeOpenItem() { _openItemRequest.value = 0L }
 
-    // ---------- AI 通用：共享提示词 + 自定义服务商（识图/文本识别共用） ----------
-    private val _sharedPrompt = MutableStateFlow(sharedPromptStore.load())
-    val sharedPrompt: StateFlow<String> = _sharedPrompt.asStateFlow()
-
-    fun saveSharedPrompt(text: String) {
-        sharedPromptStore.save(text)
-        _sharedPrompt.value = text.trim()
-    }
-
+    // ---------- AI 通用：自定义服务商（识图/文本识别共用） ----------
     private val _customProviders = MutableStateFlow(customProviderStore.load())
     val customProviders: StateFlow<List<AiProvider>> = _customProviders.asStateFlow()
 
@@ -225,13 +242,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _textVisionConfig.value = c
     }
 
-    /** 识别图片为账单草稿（IO 线程），追加全局共享提示词 */
+    /** 识别图片为账单草稿（IO 线程） */
     suspend fun recognizeImage(bitmap: android.graphics.Bitmap) =
-        VisionClient.recognize(_visionConfig.value, bitmap, _sharedPrompt.value, categories.value)
+        VisionClient.recognize(_visionConfig.value, bitmap, categories.value)
 
-    /** 识别账单描述文字为账单草稿（IO 线程），追加全局共享提示词 */
+    /** 识别账单描述文字为账单草稿（IO 线程） */
     suspend fun recognizeText(text: String) =
-        VisionClient.recognizeText(_textVisionConfig.value, text, _sharedPrompt.value, categories.value)
+        VisionClient.recognizeText(_textVisionConfig.value, text, categories.value)
 
     // ---------- WebDAV 云端备份 ----------
     private val _webDavConfig = MutableStateFlow(webDavStore.load())

@@ -6,8 +6,6 @@ import android.content.Context
  * 视觉识别（识图记账）配置。走 OpenAI 兼容的 chat/completions 接口。
  * 默认预填智谱 GLM-4V-Flash：长期免费、国内直连、手机号注册即可，无需实名绑卡。
  * 也可切换为阿里云百炼 qwen3-vl-flash、硅基流动等任意 OpenAI 兼容服务。
- *
- * 注意：补充提示词已抽到全局共享的 [SharedPromptStore]，识图与文本识别共用一份。
  */
 data class VisionConfig(
     val baseUrl: String = VisionConfigStore.DEFAULT_BASE_URL,
@@ -53,7 +51,6 @@ class VisionConfigStore(context: Context) {
 /**
  * 文本识别记账配置。与识图配置独立（独立存储、独立服务商/模型/Key）。
  * 默认预填智谱纯文本模型 glm-4-flash，比视觉模型更省。
- * 补充提示词同样使用全局共享的 [SharedPromptStore]。
  */
 data class TextVisionConfig(
     val baseUrl: String = TextVisionConfigStore.DEFAULT_BASE_URL,
@@ -102,6 +99,7 @@ data class RecognizedBill(
     val type: Int = 0,              // 0=支出 1=收入
     val amount: Double? = null,
     val merchant: String = "",      // 商户名/备注
+    val goodsDesc: String = "",     // 商品说明/商品名称（如「30天水晶大礼包」），用于自动分类匹配规则双条件匹配
     val categoryName: String = "",  // 建议分类名，需与本地分类匹配
     val dateMillis: Long? = null    // 识别到的日期时间（本地时区毫秒）
 )

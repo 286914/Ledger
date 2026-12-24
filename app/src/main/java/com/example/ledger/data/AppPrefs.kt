@@ -9,6 +9,9 @@ import java.time.LocalDate
  * - autoSaveScanAttachment：识图记账保存账单时，是否自动把原图存入附件。
  * - includeAttachmentsInBackup：导出 CSV / 上传云端时，是否把附件图片一起打包。
  * - statRollUpToParent：统计是否按一级分类汇总（否则按二级明细分类展示）。
+ * - showBillTime：明细列表是否显示每笔账单的具体时间（HH:mm）。
+ * - showNavLabels：底部导航栏是否显示文字标签。
+ * - fontScaleLevel：应用内字体大小档位（0=小 1=标准 2=大 3=超大 4=特大）。
  */
 class AppPrefs(context: Context) {
     private val sp = context.applicationContext
@@ -22,6 +25,16 @@ class AppPrefs(context: Context) {
 
     fun statRollUpToParent(): Boolean = sp.getBoolean(KEY_STAT_ROLLUP, true)
     fun setStatRollUpToParent(v: Boolean) = sp.edit().putBoolean(KEY_STAT_ROLLUP, v).apply()
+
+    fun showBillTime(): Boolean = sp.getBoolean(KEY_SHOW_BILL_TIME, false)
+    fun setShowBillTime(v: Boolean) = sp.edit().putBoolean(KEY_SHOW_BILL_TIME, v).apply()
+
+    fun showNavLabels(): Boolean = sp.getBoolean(KEY_SHOW_NAV_LABELS, true)
+    fun setShowNavLabels(v: Boolean) = sp.edit().putBoolean(KEY_SHOW_NAV_LABELS, v).apply()
+
+    /** 应用内字体大小档位：0=小 1=标准 2=大 3=超大 4=特大 */
+    fun fontScaleLevel(): Int = sp.getInt(KEY_FONT_SCALE_LEVEL, 1).coerceIn(0, 4)
+    fun setFontScaleLevel(v: Int) = sp.edit().putInt(KEY_FONT_SCALE_LEVEL, v.coerceIn(0, 4)).apply()
 
     // ---------- 自动同步（账单/记物各有：改动自动同步 + 退出前自动同步） ----------
     /** 账单数据变动后自动上传（改动自动同步）— 兼容旧版本地键 */
@@ -91,6 +104,9 @@ class AppPrefs(context: Context) {
         private const val KEY_AUTO_SAVE_SCAN = "auto_save_scan_attachment"
         private const val KEY_BACKUP_ATTACHMENTS = "backup_include_attachments"
         private const val KEY_STAT_ROLLUP = "stat_rollup_to_parent"
+        private const val KEY_SHOW_BILL_TIME = "show_bill_time"
+        private const val KEY_SHOW_NAV_LABELS = "show_nav_labels"
+        private const val KEY_FONT_SCALE_LEVEL = "font_scale_level"
         private const val KEY_AUTO_SYNC_BILLS_CHANGE = "auto_sync_bills_on_change_v2"
         private const val KEY_AUTO_SYNC_BILLS_EXIT = "auto_sync_bills_on_exit"
         private const val KEY_AUTO_SYNC_ITEMS_CHANGE = "auto_sync_items_on_change"

@@ -5,49 +5,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * AI 通用设置：共享补充提示词 + 自定义服务商。
- *
- * - 提示词全局共用一份：识图与文本识别都把它追加到各自内置指令末尾。
- * - 自定义服务商全局共用一份列表：两个识别页都能从快捷选择里选到。
- *
+ * AI 通用设置：自定义服务商列表。
+ * 识图与文本识别共用一份列表，两个识别页都能从快捷选择里选到。
  * 零新增依赖，SharedPreferences + org.json。
  */
 
 /** 一个服务商预设（内置预设、自定义预设共用此结构） */
 data class AiProvider(val name: String, val baseUrl: String, val model: String)
-
-/** 共享补充提示词存储 */
-class SharedPromptStore(context: Context) {
-    private val appContext = context.applicationContext
-    private val sp = appContext
-        .getSharedPreferences("ai_shared_config", Context.MODE_PRIVATE)
-
-    /**
-     * 读取共享提示词。首次使用（共享 key 不存在）时，从旧版识图/文本配置里的
-     * custom_prompt 迁移一次，避免升级后用户已填的提示词丢失。
-     */
-    fun load(): String {
-        if (sp.contains(KEY_PROMPT)) return sp.getString(KEY_PROMPT, "") ?: ""
-        val legacy = runCatching {
-            val scan = appContext
-                .getSharedPreferences("vision_config", Context.MODE_PRIVATE)
-                .getString("custom_prompt", "") ?: ""
-            val text = appContext
-                .getSharedPreferences("text_vision_config", Context.MODE_PRIVATE)
-                .getString("custom_prompt", "") ?: ""
-            listOf(scan, text).firstOrNull { it.isNotBlank() } ?: ""
-        }.getOrDefault("")
-        return legacy
-    }
-
-    fun save(text: String) {
-        sp.edit().putString(KEY_PROMPT, text.trim()).apply()
-    }
-
-    companion object {
-        private const val KEY_PROMPT = "shared_custom_prompt"
-    }
-}
 
 /** 自定义服务商存储（JSON 数组持久化） */
 class CustomProviderStore(context: Context) {

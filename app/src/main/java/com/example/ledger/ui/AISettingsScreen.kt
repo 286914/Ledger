@@ -3,20 +3,25 @@ package com.example.ledger.ui
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -29,14 +34,11 @@ import com.example.ledger.data.TextVisionConfigStore
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AISettingsScreen(vm: AppViewModel, nav: NavHostController, initialTab: Int = 0) {
+fun AISettingsScreen(vm: AppViewModel, nav: NavHostController) {
     val context = LocalContext.current
     val scanCfg by vm.visionConfig.collectAsState()
     val textCfg by vm.textVisionConfig.collectAsState()
-    val sharedPrompt by vm.sharedPrompt.collectAsState()
-    val customProviders by vm.customProviders.collectAsState()
     val autoSaveAttachment by vm.autoSaveScanAttachment.collectAsState()
-    var tab by remember { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
 
     Scaffold(topBar = {
         TopAppBar(
@@ -55,7 +57,7 @@ fun AISettingsScreen(vm: AppViewModel, nav: NavHostController, initialTab: Int =
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                "识图与文本识别可分别选服务商和模型。",
+                "识图与文本识别可分别配置服务商和模型；自动分类规则仅在设置中配置，识别时自动套用。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.outline
             )
@@ -88,56 +90,98 @@ fun AISettingsScreen(vm: AppViewModel, nav: NavHostController, initialTab: Int =
                 }
             }
 
-            TabRow(selectedTabIndex = tab) {
-                Tab(tab == 0, { tab = 0 }) { Text("识图配置", Modifier.padding(12.dp)) }
-                Tab(tab == 1, { tab = 1 }) { Text("文本识别配置", Modifier.padding(12.dp)) }
-            }
+            // —— 自动分类匹配规则入口 ——
+            NavCard(
+                icon = Icons.Filled.AutoAwesome,
+                title = "自动分类匹配规则",
+                subtitle = "按商家 + 商品说明自动套用分类与备注",
+                onClick = { nav.navigate("merchantRules") }
+            )
 
-            if (tab == 0) {
-                ScanConfigCard(vm, scanCfg, customProviders, context)
-            } else {
-                TextConfigCard(vm, textCfg, customProviders, context)
-            }
-
-            // —— 通用补充提示词（共用）放到最下边 ——
-            SharedPromptCard(vm, sharedPrompt, context)
+            // —— 两个模型配置入口放在最下方 ——
+            Text(
+                "模型配置",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.outline,
+                modifier = Modifier.padding(top = 6.dp, start = 4.dp)
+            )
+            NavCard(
+                icon = Icons.Filled.Image,
+                title = "识图模型配置",
+                subtitle = "服务商 / 模型 / API Key · 当前：${scanCfg.model.ifBlank { "未配置" }}",
+                onClick = { nav.navigate("visionModelConfig") }
+            )
+            NavCard(
+                icon = Icons.Filled.TextFields,
+                title = "文本识别模型配置",
+                subtitle = "服务商 / 模型 / API Key · 当前：${textCfg.model.ifBlank { "未配置" }}",
+                onClick = { nav.navigate("textModelConfig") }
+            )
         }
     }
 }
 
-/** 通用补充提示词：识图与文本识别共用一份，追加到各自内置指令末尾 */
+/** AI 设置里的可点击跳转卡片 */
 @Composable
-private fun SharedPromptCard(vm: AppViewModel, shared: String, context: Context) {
-    var text by remember(shared) { mutableStateOf(shared) }
-    var expanded by remember { mutableStateOf(false) }
-
-    WhiteCard {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("通用补充提示词（识图 / 文本识别共用）", style = MaterialTheme.typography.bodyMedium)
-            Text(
-                "在内置指令末尾追加补充要求，统一调整分类体系、备注格式等。留空用内置提示词，请勿删除内置 JSON 格式要求。",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.outline
-            )
-            TextButton(onClick = { expanded = !expanded }) {
-                Text(if (expanded) "收起" else "展开编辑提示词")
+private fun NavCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit
+) {
+    WhiteCard(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier.size(34.dp).clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                Alignment.Center
+            ) {
+                Icon(icon, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
             }
-            if (expanded) {
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    label = { Text("补充提示词（可选）") },
-                    placeholder = { Text("例如：分类只从【餐饮/交通/购物/工资】中选；备注前加商户所在城市") },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 110.dp),
-                    maxLines = 8
-                )
-                Button(
-                    onClick = {
-                        vm.saveSharedPrompt(text)
-                        Toast.makeText(context, "共用提示词已保存", Toast.LENGTH_SHORT).show()
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("保存共用提示词") }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.bodyMedium)
+                Text(subtitle, style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.outline)
+            }
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null,
+                Modifier.size(20.dp), tint = MaterialTheme.colorScheme.outline)
+        }
+    }
+}
+
+/** 识图 / 文本识别的独立模型配置页 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ModelConfigScreen(vm: AppViewModel, nav: NavHostController, mode: Int) {
+    val context = LocalContext.current
+    val customProviders by vm.customProviders.collectAsState()
+    val scanCfg by vm.visionConfig.collectAsState()
+    val textCfg by vm.textVisionConfig.collectAsState()
+    val isScan = mode == 0
+
+    Scaffold(topBar = {
+        TopAppBar(
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+            title = { Text(if (isScan) "识图模型配置" else "文本识别模型配置") },
+            navigationIcon = {
+                IconButton(onClick = { nav.popBackStack() }) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
+                }
+            }
+        )
+    }) { pad ->
+        Column(
+            Modifier.padding(pad).verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        ) {
+            if (isScan) {
+                ScanConfigCard(vm, scanCfg, customProviders, context)
+            } else {
+                TextConfigCard(vm, textCfg, customProviders, context)
             }
         }
     }

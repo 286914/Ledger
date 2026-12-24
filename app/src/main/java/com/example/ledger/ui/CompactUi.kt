@@ -9,12 +9,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ledger.data.Category
@@ -26,10 +28,25 @@ import com.example.ledger.data.RecordEntity
  * 这样换设备（分辨率、密度、手势条/三键导航高度不同）时相对位置保持一致。
  */
 val MainBottomBarHeight = 68.dp
+/** 关闭底部导航文字后的紧凑高度：仅图标，胶囊同步变矮 */
+val MainBottomBarHeightNoLabels = 52.dp
 /** 胶囊底边到系统导航条/手势条顶边的距离 */
 val MainBottomBarMargin = 10.dp
 /** 滚动到底时最后一块内容与胶囊顶边的距离 */
 val MainBottomBarGap = 8.dp
+/** 胶囊左右外边距：无文字时收窄胶囊，让各功能间距变小 */
+val MainBottomBarSideMargin = 20.dp
+val MainBottomBarSideMarginNoLabels = 36.dp
+/** 胶囊圆角：紧凑模式同步收小，避免选中药丸被圆角裁切 */
+val MainBottomBarCornerRadius = 28.dp
+val MainBottomBarCornerRadiusNoLabels = 22.dp
+
+/** 当前是否处于「无文字紧凑导航」模式，由 [MainActivity] 根据「底部导航显示文字」提供。 */
+val LocalCompactNavBar = staticCompositionLocalOf { false }
+
+@Composable
+fun currentBottomBarHeight(): Dp =
+    if (LocalCompactNavBar.current) MainBottomBarHeightNoLabels else MainBottomBarHeight
 
 /**
  * 主页面（带悬浮毛玻璃导航栏）滚动内容的底部总留白（含容器自身的底部 padding）。
@@ -38,10 +55,11 @@ val MainBottomBarGap = 8.dp
  * - 外层 Scaffold 已按 systemBars 底部 inset 让出系统导航条/手势条高度，并对子页面消费掉这部分 inset；
  * - 悬浮胶囊也按同一个 systemBars 底部 inset 上移，再加 [MainBottomBarMargin] 的底距。
  * 两者同步随设备 inset 平移，因此内容底边到胶囊顶边的距离恒为：
- * [MainBottomBarMargin] + [MainBottomBarHeight] + [MainBottomBarGap]，与设备无关。
+ * [MainBottomBarMargin] + 当前胶囊高度 + [MainBottomBarGap]，与设备无关，且随无文字模式自动收缩。
  * 明细/日历/记物/统计/设置统一使用该值作为滚动内容的底部 contentPadding / padding。
  */
-val MainBottomSpace = MainBottomBarMargin + MainBottomBarHeight + MainBottomBarGap
+@Composable
+fun mainBottomSpace(): Dp = MainBottomBarMargin + currentBottomBarHeight() + MainBottomBarGap
 
 /**
  * 明细 / 搜索 / 日历共用的紧凑账单行。
@@ -60,6 +78,8 @@ fun CompactBillRow(
     onLongClick: (() -> Unit)? = null,
     /** 明细页 / 统计明细页使用稍大尺寸；搜索、日历继续用紧凑尺寸。 */
     larger: Boolean = false,
+    /** 是否在第二行显示具体时间（HH:mm），由设置里的「明细显示账单时间」开关控制 */
+    showTime: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val clickable = Modifier.combinedClickable(
@@ -111,9 +131,16 @@ fun CompactBillRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            if (rec.note.isNotBlank()) {
+            val timeText = if (showTime) {
+                java.text.SimpleDateFormat("HH:mm", java.util.Locale.CHINA)
+                    .format(java.util.Date(rec.timestamp))
+            } else ""
+            val subText = listOf(timeText, rec.note.trim())
+                .filter { it.isNotEmpty() }
+                .joinToString(" · ")
+            if (subText.isNotEmpty()) {
                 Text(
-                    rec.note,
+                    subText,
                     style = noteStyle,
                     color = MaterialTheme.colorScheme.outline,
                     maxLines = 1,

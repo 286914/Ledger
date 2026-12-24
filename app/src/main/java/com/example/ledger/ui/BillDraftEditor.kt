@@ -3,7 +3,6 @@ package com.example.ledger.ui
 import android.content.Context
 import android.net.Uri
 import android.widget.Toast
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -18,6 +17,8 @@ import androidx.compose.ui.unit.dp
 import com.example.ledger.data.Category
 import com.example.ledger.data.ItemCategory
 import com.example.ledger.data.LedgerBook
+import com.example.ledger.data.MerchantRule
+import com.example.ledger.data.MerchantRuleStore
 import com.example.ledger.data.RecognizedBill
 import com.example.ledger.data.RecordSource
 import java.text.SimpleDateFormat
@@ -31,6 +32,10 @@ class BillDraftState {
     var type by mutableIntStateOf(0)          // 0=支出 1=收入
     var amount by mutableStateOf("")
     var merchant by mutableStateOf("")
+    var goodsDesc by mutableStateOf("")   // 商品说明（识别自「商品说明」行，供规则双条件匹配）
+    var note by mutableStateOf("")        // 最终写入账单的备注（命中规则时按 noteMode 自动填写）
+    var noteFromRule by mutableStateOf(false)
+    var noteUserEdited by mutableStateOf(false)
     var catId by mutableLongStateOf(0L)
     var timestamp by mutableLongStateOf(System.currentTimeMillis())
     var bookId by mutableLongStateOf(com.example.ledger.data.DEFAULT_BOOK_ID)
@@ -41,17 +46,45 @@ class BillDraftState {
     var itemName by mutableStateOf("")
     var itemCatId by mutableLongStateOf(0L)
 
-    /** 把识别结果填入草稿，并自动匹配本地分类 */
-    fun applyBill(b: RecognizedBill, cats: List<Category>) {
+    /**
+     * 把识别结果填入草稿，并自动匹配本地分类与备注。
+     * 优先级：自动分类匹配规则（含备注写法）> AI 建议分类名 > 该类型第一个分类。
+     */
+    fun applyBill(b: RecognizedBill, cats: List<Category>, rule: MerchantRule? = null) {
         type = b.type
         amount = b.amount?.let { if (it % 1.0 == 0.0) it.toLong().toString() else it.toString() } ?: ""
         merchant = b.merchant
+        goodsDesc = b.goodsDesc
+        noteUserEdited = false
         timestamp = b.dateMillis ?: System.currentTimeMillis()
-        val candidates = cats.filter { it.type == b.type }
-        val matched = candidates.firstOrNull { it.name.equals(b.categoryName, ignoreCase = true) }
-            ?: candidates.firstOrNull { b.categoryName.isNotBlank() && it.name.contains(b.categoryName) }
-        catId = (matched ?: candidates.firstOrNull())?.id ?: 0L
+        if (rule != null) {
+            catId = rule.catId
+            note = MerchantRuleStore.formatNote(rule, merchant, goodsDesc)
+            noteFromRule = true
+        } else {
+            val candidates = cats.filter { it.type == b.type }
+            val matched = candidates.firstOrNull { it.name.equals(b.categoryName, ignoreCase = true) }
+                ?: candidates.firstOrNull { b.categoryName.isNotBlank() && it.name.contains(b.categoryName) }
+            catId = (matched ?: candidates.firstOrNull())?.id ?: 0L
+            note = merchant.trim()
+            noteFromRule = false
+        }
         hasResult = true
+    }
+
+    /** 商家 / 商品说明 / 收支类型变动后重新跑规则，同步分类与备注（用户手改过备注则不覆盖） */
+    fun reapplyRule(store: MerchantRuleStore, cats: List<Category>) {
+        val rule = store.matchRule(merchant, goodsDesc, type, cats)
+        if (rule != null) {
+            catId = rule.catId
+            if (!noteUserEdited) {
+                note = MerchantRuleStore.formatNote(rule, merchant, goodsDesc)
+                noteFromRule = true
+            }
+        } else {
+            noteFromRule = false
+            if (!noteUserEdited) note = merchant.trim()
+        }
     }
 }
 
@@ -92,6 +125,9 @@ fun BillDraftEditor(
     var itemCatExpanded by remember { mutableStateOf(false) }
     val autoSaveAttachment by vm.autoSaveScanAttachment.collectAsState()
     val itemCats by vm.itemCategories.collectAsState()
+    // 没有配置自动分类匹配规则时，商品说明与账单备注两个规则相关输入框都不显示，
+    // 商户即最终备注，保持草稿页简洁。
+    val showRuleFields = remember { vm.merchantRules.all().isNotEmpty() }
     // 关闭开关后，识图/分享得到的图片不再写入附件
     val imageToSave = draft.imageUri.takeIf { autoSaveAttachment }
 
@@ -99,6 +135,11 @@ fun BillDraftEditor(
         if (books.isNotEmpty() && books.none { it.id == draft.bookId }) {
             draft.bookId = vm.currentBookId.value
         }
+    }
+    // 商家 / 商品说明 / 类型变动后自动重新匹配规则：即使识图没返回商品说明，
+    // 手动补上「30天水晶大礼包」也会立即切到对应二级分类并改写备注
+    LaunchedEffect(draft.hasResult, draft.merchant, draft.goodsDesc, draft.type) {
+        if (draft.hasResult) draft.reapplyRule(vm.merchantRules, cats)
     }
     // 同时记物：默认物品名取商户名，默认分类取第一个物品分类
     LaunchedEffect(draft.merchant) {
@@ -123,14 +164,36 @@ fun BillDraftEditor(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
-            // 商户 / 备注：字数过多时值区自动换行、高度随文字增减
+            // 无规则时商户即最终备注；有规则时商户仅用于规则匹配，最终备注见下方独立输入框
             OutlinedTextField(
                 value = draft.merchant,
                 onValueChange = { draft.merchant = it },
-                label = { Text("商户 / 备注") },
+                label = { Text(if (showRuleFields) "商户" else "商户 / 备注") },
                 maxLines = Int.MAX_VALUE,
                 modifier = Modifier.fillMaxWidth()
             )
+            if (showRuleFields) {
+                // 商品说明：识图时若识别到（如「30天水晶大礼包」）显示于此，也可手动补充，
+                // 用于「商家 + 商品说明」双条件分类规则
+                OutlinedTextField(
+                    value = draft.goodsDesc,
+                    onValueChange = { draft.goodsDesc = it },
+                    label = { Text("商品说明（选填，用于分类规则）") },
+                    maxLines = 2,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                // 最终写入账单的备注：默认取商户名，命中规则时按规则备注写法自动填充，可手改
+                OutlinedTextField(
+                    value = draft.note,
+                    onValueChange = { draft.note = it; draft.noteUserEdited = true; draft.noteFromRule = false },
+                    label = { Text("账单备注") },
+                    supportingText = if (draft.noteFromRule) {
+                        { Text("已按自动分类匹配规则填写") }
+                    } else null,
+                    maxLines = 2,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
 
             // 账单分类：直接在当前页弹出 CategoryPicker 选择，避免跳转独立页导致
             // 识别草稿（remember 状态）被销毁、以及 SharedFlow/StateFlow 回传丢失的问题。
@@ -149,6 +212,7 @@ fun BillDraftEditor(
                 value = chosenCat?.name ?: "点击选择分类",
                 placeholder = "点击选择分类"
             ) { pickerType = draft.type; showCategoryPicker = true }
+
             LaunchedEffect(draft.type, cats) {
                 val valid = cats.filter { it.type == draft.type }
                 if (valid.none { it.id == draft.catId }) {
@@ -262,17 +326,18 @@ fun BillDraftEditor(
                 Toast.makeText(context, "请填写物品名称", Toast.LENGTH_SHORT).show()
                 return@Button
             }
+            val finalNote = draft.note.trim().ifBlank { draft.merchant.trim() }
             if (draft.alsoAddItem) {
                 vm.addRecordWithItem(
                     type = draft.type, categoryId = draft.catId, amount = amountValue,
-                    note = draft.merchant.trim(), timestamp = draft.timestamp,
+                    note = finalNote, timestamp = draft.timestamp,
                     bookId = draft.bookId, source = draft.source, imageUri = imageToSave,
                     itemName = itemName, itemCategoryId = draft.itemCatId
                 )
             } else {
                 vm.addRecord(
                     type = draft.type, categoryId = draft.catId, amount = amountValue,
-                    note = draft.merchant.trim(), timestamp = draft.timestamp,
+                    note = finalNote, timestamp = draft.timestamp,
                     bookId = draft.bookId, source = draft.source, imageUri = imageToSave
                 )
             }
@@ -316,7 +381,13 @@ fun BillDraftEditor(
                             draft.catId = id
                             showCategoryPicker = false
                         },
-                        onAddCategory = { pid -> quickAddParent = pid }
+                        onAddCategory = { pid -> quickAddParent = pid },
+                        // 点有二级的一级分类：展开并把选中同步到该一级，弹窗保持打开。
+                        // 让勾/高亮/二级列表指向同一分类，避免"勾在餐饮却显示交通二级"。
+                        onExpandSelect = { id ->
+                            draft.type = pickerType
+                            draft.catId = id
+                        }
                     )
                 }
             },

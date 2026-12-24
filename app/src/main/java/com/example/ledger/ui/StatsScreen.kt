@@ -120,7 +120,7 @@ fun StatsScreen(vm: AppViewModel, nav: NavHostController) {
         Column(
             // 底部留白放在滚动内容的内边距里，精确等于 MainBottomSpace，不受 Arrangement.spacedBy 影响
             Modifier.padding(pad).verticalScroll(rememberScrollState())
-                .padding(start = 16.dp, end = 16.dp, bottom = MainBottomSpace),
+                .padding(start = 16.dp, end = 16.dp, bottom = mainBottomSpace()),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             // 周期切换、范围与维度统一放进白色圆角卡片

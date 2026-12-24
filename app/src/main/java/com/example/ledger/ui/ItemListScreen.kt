@@ -447,7 +447,7 @@ fun ItemListScreen(
             LazyColumn(
                 Modifier.fillMaxSize(),
                 // 底部留白直接由 contentPadding 精确给定，避免尾部 Spacer 叠加 Arrangement 间距
-                contentPadding = PaddingValues(start = 12.dp, top = 4.dp, end = 12.dp, bottom = MainBottomSpace),
+                contentPadding = PaddingValues(start = 12.dp, top = 4.dp, end = 12.dp, bottom = mainBottomSpace()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 grouped.forEachIndexed { groupIndex, (title, list) ->

@@ -57,66 +57,68 @@ object VisionClient {
         return "支出：${line(0)}；收入：${line(1)}"
     }
 
+    /** 识图与文本识别共用的抽取规则，避免两边内置要求不一致 */
+    private val commonRules = """
+- 金额只取实际支付/到账金额的正数数值（带 ¥ 或负号如 -68.50、¥128.00 也取正数），不要填找零、折扣前价格、余额、订单号或其它小字数字。
+- merchant 只填商户/公司/店铺名或交易对象，尽量简短；商品名称或服务名称一律填 goodsDesc，照抄原文，不要把商品名写进 merchant，也不要把商户名写进 goodsDesc。没有商品说明行时 goodsDesc 填 null。
+- category 只能从本地分类里选一个名称，有贴切的二级分类时优先填二级分类名；拿不准就填「其他」，不要自造分类名。
+- 日期与时间一律取【付款时间/支付时间】，不要用【下单时间】【创建时间】【订单时间】【交易创建时间】。
+- time 原样照抄付款时刻，带秒就照抄带秒（如 11:12:55），程序会自动取「时:分」；切勿把秒数当成分钟（11:12:55 绝不能写成 11:55）。中文「下午2:30」照抄 14:30 即可。
+- 只输出 JSON 对象本身，不要解释文字、不要 markdown 代码块。
+""".trimIndent()
+
     private fun buildPrompt(cats: List<Category> = emptyList()): String = """
-你是记账助手。请仔细识别这张小票/支付截图/账单图片，提取关键信息，只输出一个 JSON 对象，不要任何解释文字、不要 markdown 代码块。
+你是记账助手。请仔细识别这张小票/支付截图/账单图片，提取关键信息，只输出一个 JSON 对象。
 
 JSON 字段如下：
 {
   "type": "expense 或 income（支出=expense，收入=income）",
   "amount": 数字（只填实际支付/到账金额的数值，如 68.5；识别不出填 null）,
   "merchant": "商户名称或交易对象，尽量简短",
+  "goodsDesc": "商品说明/商品名称，照抄【商品说明】那一行的原文（如 30天水晶大礼包、会员月卡）；没有这一行填 null",
   "category": "只能从本地分类里选一个名称，有贴切的二级分类时优先填二级分类名。${categoryHint(cats)}",
   "date": "付款/支付日期，格式 yyyy-MM-dd；识别不出填 null",
-  "time": "付款/支付的具体时分，格式 HH:mm（24小时制，如 14:30、09:05）；识别不出填 null"
+  "time": "付款/支付时刻，照抄图片上【付款时间】那一行的原文时刻，例如图片写 11:12:55 就填 11:12:55，写 14:30 就填 14:30；识别不出填 null"
 }
 
 注意：
-- 金额取实际支付/到账金额，不要填找零、折扣前的价格。支付宝/微信账单详情页顶部的大号金额（即使带 ¥ 符号或负号如 -68.50、¥128.00）就是实际支付金额，务必提取其正数数值，不要填余额、订单号或其它小字数字。
-- 时间一律取【付款时间/支付时间】，不要用【下单时间】【创建时间】【订单时间】【交易创建时间】。支付宝/微信账单详情常同时列出「付款时间」和「下单时间」，必须取「付款时间」那一行的日期与时刻。
-- 时刻要精确到分钟（如「14:30:25」取「14:30」，「下午2:30」取「14:30」），与上面的付款日期一起填入 date 和 time。
-- 只输出 JSON 对象本身。
+$commonRules
 """.trimIndent()
 
     /** 纯文本账单描述识别提示词 */
     private fun buildTextPrompt(text: String, cats: List<Category> = emptyList()): String = """
 你是记账助手。下面是一段用户输入的账单描述文字（可能来自支付通知、聊天记录、小票文字或随手记录）。
-请提取关键信息，只输出一个 JSON 对象，不要任何解释文字、不要 markdown 代码块。
+请提取关键信息，只输出一个 JSON 对象。
 
 JSON 字段如下：
 {
   "type": "expense 或 income（支出=expense，收入=income）",
   "amount": 数字（只填实际支付/到账金额的数值，如 68.5；识别不出填 null）,
   "merchant": "商户名称或交易对象，尽量简短",
+  "goodsDesc": "商品说明/商品名称，照抄文字里【商品说明】或商品名称的原文（如 30天水晶大礼包、会员月卡）；没有填 null",
   "category": "只能从本地分类里选一个名称，有贴切的二级分类时优先填二级分类名。${categoryHint(cats)}",
   "date": "付款/支付日期，格式 yyyy-MM-dd；识别不出填 null",
-  "time": "付款/支付的具体时分，格式 HH:mm（24小时制，如 14:30、09:05）；识别不出填 null"
+  "time": "付款/支付时刻，照抄文字里【付款时间】的原始时刻，例如 11:12:55 就填 11:12:55，14:30 就填 14:30；识别不出填 null"
 }
 
 注意：
-- 金额取实际支付/到账金额，不要填找零、折扣前的价格。支付宝/微信账单里的金额（即使带 ¥ 符号或负号如 -68.50、¥128.00）就是实际支付金额，务必提取其正数数值，不要填余额、订单号或其它数字。
-- "昨天""今天"等相对日期请按当前日期换算成具体 yyyy-MM-dd。
-- 时间一律取【付款时间/支付时间】，不要用【下单时间】【创建时间】【订单时间】；若文字同时出现多个时间，优先取带「付款/支付/已支付」字样的那个。
-- 时刻精确到分钟（如「下午2点30分」取「14:30」，「14:30:25」取「14:30」），与付款日期一起填入 date 和 time。
-- 只输出 JSON 对象本身。
+$commonRules
+- "昨天""今天"等相对日期请按当前日期换算成具体 yyyy-MM-dd；若文字同时出现多个时间，优先取带「付款/支付/已支付」字样的那个。
 
 账单描述：$text
 """.trimIndent()
 
-    /** 识别一段账单描述文字，返回账单草稿。使用独立的文本识别配置 + 全局共享提示词。 */
+    /** 识别一段账单描述文字，返回账单草稿。使用独立的文本识别配置。 */
     suspend fun recognizeText(
         cfg: TextVisionConfig,
         text: String,
-        sharedPrompt: String = "",
         cats: List<Category> = emptyList()
     ): RecognizedBill =
         withContext(Dispatchers.IO) {
             try {
                 if (cfg.apiKey.isBlank()) throw VisionException("请先到 设置 → AI 识别设置 → 文本识别 填写 API Key")
                 if (text.isBlank()) throw VisionException("请输入账单描述文字")
-                var prompt = buildTextPrompt(text, cats)
-                if (sharedPrompt.isNotBlank()) {
-                    prompt += "\n\n补充要求（请遵守）：\n${sharedPrompt}"
-                }
+                val prompt = buildTextPrompt(text, cats)
                 val messages = JSONArray()
                 messages.put(JSONObject().put("role", "user").put("content", prompt))
                 val body = JSONObject()
@@ -134,21 +136,17 @@ JSON 字段如下：
             }
         }
 
-    /** 识别图片，返回账单草稿。使用识图配置 + 全局共享提示词。所有异常映射成中文 VisionException。 */
+    /** 识别图片，返回账单草稿。使用识图配置。所有异常映射成中文 VisionException。 */
     suspend fun recognize(
         cfg: VisionConfig,
         bitmap: Bitmap,
-        sharedPrompt: String = "",
         cats: List<Category> = emptyList()
     ): RecognizedBill =
         withContext(Dispatchers.IO) {
             try {
                 if (cfg.apiKey.isBlank()) throw VisionException("请先到 设置 → AI 识别设置 → 识图 填写 API Key")
                 val b64 = encodeBitmap(bitmap)
-                var prompt = buildPrompt(cats)
-                if (sharedPrompt.isNotBlank()) {
-                    prompt += "\n\n补充要求（请遵守）：\n${sharedPrompt}"
-                }
+                val prompt = buildPrompt(cats)
 
                 val messages = JSONArray()
                 val userContent = JSONArray()
@@ -268,6 +266,7 @@ JSON 字段如下：
             type = type,
             amount = amount,
             merchant = obj.optString("merchant", "").take(60),
+            goodsDesc = obj.optString("goodsDesc", "").take(60),
             categoryName = obj.optString("category", "").take(20),
             dateMillis = dateMillis
         )
@@ -318,9 +317,11 @@ JSON 字段如下：
             timeZone = TimeZone.getDefault()
             isLenient = false
         }
-        // 日期里若内嵌了时间（如 2026-12-18 14:30:25），优先从中提取时分
+        // 日期里若内嵌了时间（如 2026-12-18 14:30:25），优先从中提取时分。
+        // 模型有时会把带秒的时间误读成「时:秒」（如 11:12:55 填成 11:55），
+        // 而 date 字段常照抄原文的完整时间，更可靠，所以 date 内嵌时间优先于 time 字段。
         val embedded = if (date.length > 10) normalizeTime(date.substring(10)) else null
-        val t = normalizeTime(time) ?: embedded ?: "00:00"
+        val t = embedded ?: normalizeTime(time) ?: "00:00"
         val dayPart = date.take(10)
         return runCatching { fmt.parse("$dayPart $t")?.time }.getOrNull()
     }

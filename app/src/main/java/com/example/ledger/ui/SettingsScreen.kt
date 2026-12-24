@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -18,7 +19,7 @@ import androidx.navigation.NavHostController
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(vm: AppViewModel, nav: NavHostController, themeMode: Int, onThemeChange: (Int) -> Unit) {
+fun SettingsScreen(vm: AppViewModel, nav: NavHostController, themeMode: Int) {
     Scaffold(
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
@@ -32,7 +33,7 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController, themeMode: Int, onT
         Column(
             // 底部留白放在滚动内容的内边距里，精确等于 MainBottomSpace，不受 Arrangement.spacedBy 影响
             Modifier.padding(pad).verticalScroll(rememberScrollState())
-                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = MainBottomSpace),
+                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = mainBottomSpace()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // ---------- 外观 ----------
@@ -42,17 +43,40 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController, themeMode: Int, onT
                 color = MaterialTheme.colorScheme.surface,
                 shape = MaterialTheme.shapes.medium
             ) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("主题模式", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                        val options = listOf("跟随系统" to 0, "浅色" to 1, "深色" to 2)
-                        options.forEachIndexed { i, (label, value) ->
-                            SegmentedButton(
-                                selected = themeMode == value,
-                                onClick = { onThemeChange(value) },
-                                shape = SegmentedButtonDefaults.itemShape(i, options.size)
-                            ) { Text(label) }
-                        }
+                Column {
+                    val fontScaleLevel by vm.fontScaleLevel.collectAsState()
+                    SettingItem(
+                        icon = Icons.Filled.Palette,
+                        title = "主题模式",
+                        subtitle = themeModeLabel(themeMode),
+                        onClick = { nav.navigate("themeSettings") }
+                    )
+                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                    SettingItem(
+                        icon = Icons.Filled.TextFields,
+                        title = "字体大小",
+                        subtitle = fontScaleLabel(fontScaleLevel),
+                        onClick = { nav.navigate("fontSettings") }
+                    )
+                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                    Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                        val showBillTime by vm.showBillTime.collectAsState()
+                        SettingSwitch(
+                            icon = Icons.Filled.Schedule,
+                            title = "明细显示账单时间",
+                            subtitle = "在明细列表每条账单下显示账单时间",
+                            checked = showBillTime,
+                            onCheckedChange = { vm.setShowBillTime(it) }
+                        )
+                        HorizontalDivider()
+                        val showNavLabels by vm.showNavLabels.collectAsState()
+                        SettingSwitch(
+                            icon = Icons.Filled.ViewModule,
+                            title = "底部导航显示文字",
+                            subtitle = "关闭后仅显示图标，导航栏自动收缩",
+                            checked = showNavLabels,
+                            onCheckedChange = { vm.setShowNavLabels(it) }
+                        )
                     }
                 }
             }
@@ -141,6 +165,128 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController, themeMode: Int, onT
     }
 }
 
+private val FONT_SCALE_LABELS = listOf("小", "标准", "大", "超大", "特大")
+private val FONT_SCALE_VALUES = listOf(0.9f, 1.0f, 1.1f, 1.2f, 1.3f)
+private val THEME_MODE_LABELS = listOf("跟随系统", "浅色", "深色")
+
+fun fontScaleLabel(level: Int): String = FONT_SCALE_LABELS.getOrElse(level.coerceIn(0, 4)) { "标准" }
+fun fontScaleValue(level: Int): Float = FONT_SCALE_VALUES.getOrElse(level.coerceIn(0, 4)) { 1.0f }
+fun themeModeLabel(mode: Int): String = THEME_MODE_LABELS.getOrElse(mode.coerceIn(0, 2)) { "跟随系统" }
+
+/** 主题模式独立选择页：从设置页「主题模式」点击进入 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ThemeSettingsScreen(
+    nav: NavHostController,
+    themeMode: Int,
+    onThemeChange: (Int) -> Unit
+) {
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("主题模式") },
+                navigationIcon = {
+                    IconButton(onClick = { nav.popBackStack() }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
+                    }
+                }
+            )
+        }
+    ) { pad ->
+        Column(
+            Modifier.padding(pad).verticalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            SectionTitle("选择主题")
+            Surface(
+                Modifier.fillMaxWidth(),
+                color = MaterialTheme.colorScheme.surface,
+                shape = MaterialTheme.shapes.medium
+            ) {
+                Column {
+                    THEME_MODE_LABELS.forEachIndexed { index, label ->
+                        if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                        SettingRadioRow(
+                            label = label,
+                            selected = themeMode == index,
+                            onClick = { onThemeChange(index) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 字体大小独立选择页：五档（小 / 标准 / 大 / 超大 / 特大），点击即生效并实时预览 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FontSettingsScreen(vm: AppViewModel, nav: NavHostController) {
+    val fontScaleLevel by vm.fontScaleLevel.collectAsState()
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("字体大小") },
+                navigationIcon = {
+                    IconButton(onClick = { nav.popBackStack() }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
+                    }
+                }
+            )
+        }
+    ) { pad ->
+        Column(
+            Modifier.padding(pad).verticalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            SectionTitle("字号档位")
+            Surface(
+                Modifier.fillMaxWidth(),
+                color = MaterialTheme.colorScheme.surface,
+                shape = MaterialTheme.shapes.medium
+            ) {
+                Column {
+                    FONT_SCALE_LABELS.forEachIndexed { index, label ->
+                        if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                        SettingRadioRow(
+                            label = label,
+                            selected = fontScaleLevel == index,
+                            onClick = { vm.setFontScaleLevel(index) }
+                        )
+                    }
+                }
+            }
+            SectionTitle("效果预览")
+            Surface(
+                Modifier.fillMaxWidth(),
+                color = MaterialTheme.colorScheme.surface,
+                shape = MaterialTheme.shapes.medium
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("餐饮 · 午餐", style = MaterialTheme.typography.titleMedium)
+                    Text("-¥ 28.50", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
+                    Text("2026年12月24日 12:30 · 公司楼下",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingRadioRow(label: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+        RadioButton(selected = selected, onClick = onClick)
+    }
+}
+
 /** 临期阈值选择弹窗：剩余天数 ≤ 阈值视为临期（记物页更多菜单调用） */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -213,7 +359,12 @@ private fun SectionTitle(text: String) {
 }
 
 @Composable
-private fun SettingItem(icon: ImageVector, title: String, onClick: () -> Unit) {
+private fun SettingItem(
+    icon: ImageVector,
+    title: String,
+    subtitle: String? = null,
+    onClick: () -> Unit
+) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -223,7 +374,38 @@ private fun SettingItem(icon: ImageVector, title: String, onClick: () -> Unit) {
             contentAlignment = Alignment.Center
         ) { Icon(icon, null, tint = MaterialTheme.colorScheme.primary) }
         Spacer(Modifier.width(12.dp))
-        Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            if (subtitle != null) {
+                Text(subtitle, style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.outline)
+            }
+        }
         Icon(Icons.Filled.ChevronRight, null, tint = MaterialTheme.colorScheme.outline)
+    }
+}
+
+@Composable
+private fun SettingSwitch(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
+            Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.outline)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

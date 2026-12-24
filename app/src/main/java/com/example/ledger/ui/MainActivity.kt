@@ -142,6 +142,9 @@ fun LedgerApp(vm: AppViewModel = viewModel()) {
         themeMode = v
         prefs.edit().putInt("theme_mode", v).apply()
     }
+    val showNavLabels by vm.showNavLabels.collectAsState()
+    val fontScaleLevel by vm.fontScaleLevel.collectAsState()
+    val appFontScale = fontScaleValue(fontScaleLevel)
     var showAddSheet by remember { mutableStateOf(false) }
     // 明细页多选时隐藏外层悬浮"+"按钮，避免它压住底部多选功能区
     var homeSelecting by remember { mutableStateOf(false) }
@@ -177,7 +180,8 @@ fun LedgerApp(vm: AppViewModel = viewModel()) {
     val showBottomBar = route in mainRoutes && !(route == "home" && homeSelecting) && !(route == "items" && itemSelecting)
     val showFab = route in setOf("home", "calendar", "stats", "items") && !(route == "home" && homeSelecting) && !(route == "items" && itemSelecting)
     val itemFabRoutes = route == "items"
-    LedgerTheme(themeMode) {
+    LedgerTheme(themeMode, fontScale = appFontScale) {
+    CompositionLocalProvider(LocalCompactNavBar provides !showNavLabels) {
         val isDarkBg = when (themeMode) {
             2 -> true
             1 -> false
@@ -212,7 +216,7 @@ fun LedgerApp(vm: AppViewModel = viewModel()) {
                         // 系统导航条/手势条的抬升已由外层 Scaffold 的 contentWindowInsets 自动计入；
                         // Scaffold 自身还会给 FAB 留 16dp，所以这里取 间距 - 16dp，让 FAB 底边恒在胶囊顶边上方 8dp
                         modifier = Modifier
-                            .padding(bottom = MainBottomBarMargin + MainBottomBarHeight + MainBottomBarGap - 16.dp)
+                            .padding(bottom = mainBottomSpace() - 16.dp)
                     ) {
                         Icon(Icons.Filled.Add, if (itemFabRoutes) "添加物品" else "记一笔")
                     }
@@ -268,7 +272,9 @@ fun LedgerApp(vm: AppViewModel = viewModel()) {
                         a.getString("bookIds") ?: "-1"
                     )
                 }
-                composable("settings") { SettingsScreen(vm, nav, themeMode) { setTheme(it) } }
+                composable("settings") { SettingsScreen(vm, nav, themeMode) }
+                composable("themeSettings") { ThemeSettingsScreen(nav, themeMode, onThemeChange = { setTheme(it) }) }
+                composable("fontSettings") { FontSettingsScreen(vm, nav) }
                 composable("update") { UpdateScreen(nav) }
                 composable("categories") { CategoryScreen(vm, nav) }
                 composable("attachmentManage") { AttachmentManageScreen(vm, nav) }
@@ -280,11 +286,12 @@ fun LedgerApp(vm: AppViewModel = viewModel()) {
                 composable("importManage") { ImportManageScreen(vm, nav) }
                 composable("cloudSync") { CloudSyncScreen(vm, nav) }
                 composable("webDavConfig") { WebDavConfigScreen(vm, nav) }
-                composable("aiSettings") { AISettingsScreen(vm, nav, 0) }
-                composable("aiSettings/{tab}") { back ->
-                    AISettingsScreen(vm, nav, back.arguments?.getString("tab")?.toIntOrNull() ?: 0)
-                }
+                composable("aiSettings") { AISettingsScreen(vm, nav) }
+                composable("aiSettings/{tab}") { AISettingsScreen(vm, nav) }
+                composable("visionModelConfig") { ModelConfigScreen(vm, nav, 0) }
+                composable("textModelConfig") { ModelConfigScreen(vm, nav, 1) }
                 composable("mcpSettings") { McpSettingsScreen(vm, nav) }
+                composable("merchantRules") { MerchantRulesScreen(vm, nav) }
                 composable("scanReceipt") { ScanReceiptScreen(vm, nav) }
                 composable("textScan") { TextScanScreen(vm, nav) }
                 composable("record/{id}") { back ->
@@ -326,28 +333,31 @@ fun LedgerApp(vm: AppViewModel = viewModel()) {
 
             // ===== 悬浮毛玻璃导航条：hazeChild 采样身后账单内容做背景模糊 =====
             if (showBottomBar) {
+                val sideMargin = if (showNavLabels) MainBottomBarSideMargin else MainBottomBarSideMarginNoLabels
+                val cornerRadius = if (showNavLabels) MainBottomBarCornerRadius else MainBottomBarCornerRadiusNoLabels
                 Box(
                     Modifier
                         .align(Alignment.BottomCenter)
                         // 与内容区消费的 inset 保持同一来源（systemBars 底部），
                         // 首页内容与胶囊的相对间距因此不随设备和导航模式变化
                         .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Bottom))
-                        .padding(start = 20.dp, end = 20.dp, bottom = MainBottomBarMargin)
+                        .padding(start = sideMargin, end = sideMargin, bottom = MainBottomBarMargin)
                         .hazeChild(
                             hazeState,
-                            shape = RoundedCornerShape(28.dp),
+                            shape = RoundedCornerShape(cornerRadius),
                         )
                         // 高亮描边：勾出玻璃胶囊轮廓，提升晶莹质感
                         .border(
                             width = 1.6.dp,
                             color = Color.White.copy(alpha = 0.95f),
-                            shape = RoundedCornerShape(28.dp)
+                            shape = RoundedCornerShape(cornerRadius)
                         )
                 ) {
-                    BottomBar(nav)
+                    BottomBar(nav, showNavLabels)
                 }
             }
         } // 全屏 Box 结束
+    }
     }
 }
 
@@ -412,7 +422,7 @@ private fun currentRoute(nav: NavHostController): String? =
     nav.currentBackStackEntryAsState().value?.destination?.route
 
 @Composable
-private fun BottomBar(nav: NavHostController) {
+private fun BottomBar(nav: NavHostController, showLabels: Boolean = true) {
     val route = currentRoute(nav)
     // 底部 Tab 用单实例 + 回到起点并保存状态，避免来回切换时反复压栈重建页面
     fun switchTab(target: String) {
@@ -434,27 +444,29 @@ private fun BottomBar(nav: NavHostController) {
         Triple("stats", Icons.Filled.PieChart, "统计"),
         Triple("settings", Icons.Filled.Settings, "设置")
     )
+    val barHeight = if (showLabels) MainBottomBarHeight else MainBottomBarHeightNoLabels
     Row(
-        Modifier.fillMaxWidth().height(MainBottomBarHeight),
+        Modifier.fillMaxWidth().height(barHeight),
         verticalAlignment = Alignment.CenterVertically
     ) {
         tabs.forEach { (target, icon, label) ->
             val selected = route == target
             Column(
-                Modifier.weight(1f).height(MainBottomBarHeight)
+                Modifier.weight(1f).height(barHeight)
                     .clip(RoundedCornerShape(14.dp))
                     // 取消点击水波纹/按压高亮：默认 indication 会画出圆角方块阴影并溢出胶囊边界
                     .clickable(
                         interactionSource = null,
                         indication = null
                     ) { switchTab(target) }
-                    .padding(horizontal = 4.dp),
+                    .padding(horizontal = if (showLabels) 4.dp else 2.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
+                val indicatorHeight = if (showLabels) 32.dp else barHeight - 12.dp
                 Box(
-                    Modifier.fillMaxWidth(0.82f).height(32.dp)
-                        .clip(RoundedCornerShape(16.dp))
+                    Modifier.fillMaxWidth(if (showLabels) 0.82f else 0.76f).height(indicatorHeight)
+                        .clip(RoundedCornerShape(if (showLabels) 16.dp else 14.dp))
                         .background(
                             if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                             else Color.Transparent
@@ -467,12 +479,14 @@ private fun BottomBar(nav: NavHostController) {
                         else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    label, style = MaterialTheme.typography.labelSmall,
-                    color = if (selected) MaterialTheme.colorScheme.onSurface
-                    else MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (showLabels) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        label, style = MaterialTheme.typography.labelSmall,
+                        color = if (selected) MaterialTheme.colorScheme.onSurface
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
     }
@@ -490,6 +504,7 @@ fun HomeScreen(
     val stats by vm.currentMonthStats.collectAsState()
     val currentBook by vm.currentBook.collectAsState()
     val books by vm.books.collectAsState()
+    val showBillTime by vm.showBillTime.collectAsState()
     var bookMenu by remember { mutableStateOf(false) }
     val fmt = remember { SimpleDateFormat("yyyy年MM月dd日", Locale.CHINA) }
     val dayZone = remember { java.time.ZoneId.systemDefault() }
@@ -590,7 +605,7 @@ fun HomeScreen(
         // 底部留白直接由 contentPadding 精确给定，避免尾部 Spacer 再被间距/内边距叠加
         LazyColumn(
             Modifier.padding(pad),
-            contentPadding = PaddingValues(bottom = MainBottomSpace)
+            contentPadding = PaddingValues(bottom = mainBottomSpace())
         ) {
             if (!selectMode) {
                 item {
@@ -657,7 +672,8 @@ fun HomeScreen(
                                 onSelect = { toggleSelect(rec.id) },
                                 onClick = { nav.navigate("recordDetail/${rec.id}") },
                                 onLongClick = { enterSelect(rec.id) },
-                                larger = true
+                                larger = true,
+                                showTime = showBillTime
                             )
                             if (i < items.lastIndex) {
                                 HorizontalDivider(
