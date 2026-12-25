@@ -29,6 +29,9 @@ import androidx.navigation.NavHostController
 import kotlinx.coroutines.launch
 import com.example.ledger.data.Attachment
 import com.example.ledger.data.RecordSource
+import com.example.ledger.data.joinTags
+import com.example.ledger.data.parseTags
+import com.example.ledger.data.tagList
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
@@ -36,7 +39,7 @@ import java.util.*
 /**
  * 账单详情页：账单列表点击后先进入本页；点底部「编辑」才进入编辑页。
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun RecordDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
     val cats by vm.categories.collectAsState()
@@ -66,10 +69,9 @@ fun RecordDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
     }
 
     val cat = cats.firstOrNull { it.id == rec.categoryId }
-    val parentName = cat?.parentId?.takeIf { it != 0L }
-        ?.let { pid -> cats.firstOrNull { it.id == pid }?.name }
-    val catLabel = listOfNotNull(parentName, cat?.name).joinToString(" / ")
-        .ifBlank { "未分类" }
+    val simpleCategoryLabels by vm.simpleCategoryLabels.collectAsState()
+    val catLabel = billCategoryLabel(cat, cats.associateBy { it.id }, simpleCategoryLabels)
+        ?: "未分类"
 
     var menu by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -78,6 +80,8 @@ fun RecordDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
     var zoomBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var noExpense by remember { mutableStateOf(prefs.getBoolean("${id}_noExpense", false)) }
     var noBudget by remember { mutableStateOf(prefs.getBoolean("${id}_noBudget", false)) }
+    var showTagPicker by remember { mutableStateOf(false) }
+    val tagHistory by vm.tagHistory.collectAsState()
     val pickAttachment = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { u ->
         if (u != null) scope.launch { vm.saveImageToAttachments(u)?.let { p -> vm.addDbAttachment(id, p) } }
     }
@@ -136,7 +140,7 @@ fun RecordDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
                         (if (rec.type == 0) "-" else "+") + money(rec.amount),
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
-                        color = if (rec.type == 0) MaterialTheme.colorScheme.error else billIncomeGreen
+                        color = if (rec.type == 0) expenseAmountColor() else incomeAmountColor()
                     )
                 }
             }
@@ -160,6 +164,29 @@ fun RecordDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
                             softWrap = true,
                             modifier = Modifier.weight(1f)
                         )
+                    }
+                    // 标签始终展示，点击可就地增删（与手动记账页共用同一套标签选择器）
+                    val tags = rec.tagList()
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable { showTagPicker = true },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("标签", Modifier.width(96.dp),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.outline)
+                        if (tags.isEmpty()) {
+                            Text("点击添加标签", style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.outline,
+                                modifier = Modifier.weight(1f))
+                        } else {
+                            androidx.compose.foundation.layout.FlowRow(
+                                Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                tags.forEach { TagPill(it) }
+                            }
+                        }
                     }
                     DetailRow("附件", if (attachments.isEmpty()) "点击添加" else "${attachments.size} 张") {
                         pickAttachment.launch("image/*")
@@ -190,6 +217,7 @@ fun RecordDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
                     }
                     SwitchRow("不计入预算", noBudget) {
                         noBudget = it; prefs.edit().putBoolean("${id}_noBudget", it).apply()
+                        vm.notifyBudgetChanged()
                     }
                 }
             }
@@ -264,6 +292,20 @@ fun RecordDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
                 }) { Text("确定") }
             },
             dismissButton = { TextButton(onClick = { showRefund = false }) { Text("取消") } }
+        )
+    }
+
+    if (showTagPicker) {
+        TagPickerDialog(
+            initial = rec.tags,
+            history = tagHistory,
+            onConfirm = { raw ->
+                val clean = joinTags(raw.parseTags())
+                vm.rememberTags(clean.parseTags())
+                vm.updateRecord(rec.copy(tags = clean))
+                showTagPicker = false
+            },
+            onDismiss = { showTagPicker = false }
         )
     }
 

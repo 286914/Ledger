@@ -26,11 +26,12 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavHostController
+import com.example.ledger.data.tagList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
-/** 独立搜索页：按分类名/备注/金额过滤当前账本账单；支持长按多选批量操作。 */
+/** 独立搜索页：按分类名/备注/标签/金额过滤当前账本账单；支持长按多选批量操作。 */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun SearchScreen(vm: AppViewModel, nav: NavHostController) {
@@ -52,6 +53,8 @@ fun SearchScreen(vm: AppViewModel, nav: NavHostController) {
             val text = buildString {
                 append(cat?.name.orEmpty()).append(' ')
                 append(r.note).append(' ')
+                // 标签同时以「#标签」和裸标签名入索引，输入「#出差」或「出差」都能命中
+                r.tagList().forEach { tag -> append('#').append(tag).append(' ').append(tag).append(' ') }
                 append(money(r.amount)).append(' ')
                 append(r.amount.toString())
             }.lowercase(Locale.ROOT)
@@ -117,7 +120,7 @@ fun SearchScreen(vm: AppViewModel, nav: NavHostController) {
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    label = { Text("搜索分类 / 备注 / 金额") },
+                    label = { Text("搜索分类 / 备注 / 标签 / 金额") },
                     leadingIcon = { Icon(Icons.Filled.Search, null) },
                     singleLine = true,
                     keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = ImeAction.Search),
@@ -131,7 +134,7 @@ fun SearchScreen(vm: AppViewModel, nav: NavHostController) {
             LazyColumn(Modifier.fillMaxSize()) {
                 if (query.isBlank()) {
                     item {
-                        Text("输入关键词搜索账单（分类、备注、金额）",
+                        Text("输入关键词搜索账单（分类、备注、标签、金额）",
                             modifier = Modifier.fillMaxWidth().padding(32.dp),
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                             color = MaterialTheme.colorScheme.outline)

@@ -168,6 +168,170 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _fontScaleLevel.value = v
     }
 
+    /** 分类精简：二级分类账单不显示所属一级分类 */
+    private val _simpleCategoryLabels = MutableStateFlow(appPrefs.simpleCategoryLabels())
+    val simpleCategoryLabels: StateFlow<Boolean> = _simpleCategoryLabels.asStateFlow()
+    fun setSimpleCategoryLabels(v: Boolean) {
+        appPrefs.setSimpleCategoryLabels(v)
+        _simpleCategoryLabels.value = v
+    }
+
+    /** 金额颜色方案：0=支出红/收入绿，1=支出绿/收入红 */
+    private val _amountColorMode = MutableStateFlow(appPrefs.amountColorMode())
+    val amountColorMode: StateFlow<Int> = _amountColorMode.asStateFlow()
+    fun setAmountColorMode(v: Int) {
+        appPrefs.setAmountColorMode(v)
+        _amountColorMode.value = v
+    }
+
+    /** 日历是否显示农历信息 */
+    private val _showCalendarLunar = MutableStateFlow(appPrefs.showCalendarLunar())
+    val showCalendarLunar: StateFlow<Boolean> = _showCalendarLunar.asStateFlow()
+    fun setShowCalendarLunar(v: Boolean) {
+        appPrefs.setShowCalendarLunar(v)
+        _showCalendarLunar.value = v
+    }
+
+    // ---------- 应用密码保护 ----------
+    private val _appPasswordEnabled = MutableStateFlow(appPrefs.hasAppPassword())
+    val appPasswordEnabled: StateFlow<Boolean> = _appPasswordEnabled.asStateFlow()
+    private val _appPasswordLength = MutableStateFlow(appPrefs.appPasswordLength())
+    val appPasswordLength: StateFlow<Int> = _appPasswordLength.asStateFlow()
+    private val _biometricEnabled = MutableStateFlow(appPrefs.biometricEnabled() && appPrefs.hasAppPassword())
+    val biometricEnabled: StateFlow<Boolean> = _biometricEnabled.asStateFlow()
+    private val _autoLockDelayMinutes = MutableStateFlow(appPrefs.autoLockDelayMinutes())
+    val autoLockDelayMinutes: StateFlow<Int> = _autoLockDelayMinutes.asStateFlow()
+    /** 当前是否处于锁定状态：设置密码后冷启动即为 true，解锁后置 false */
+    private val _isAppLocked = MutableStateFlow(appPrefs.hasAppPassword())
+    val isAppLocked: StateFlow<Boolean> = _isAppLocked.asStateFlow()
+    private var lastBackgroundAt = 0L
+
+    fun setAppPassword(plain: String): Boolean {
+        if (plain.length != 6 || !plain.all { it.isDigit() }) return false
+        appPrefs.setAppPassword(plain)
+        _appPasswordEnabled.value = true
+        _appPasswordLength.value = plain.length
+        _isAppLocked.value = false
+        return true
+    }
+
+    fun clearAppPassword() {
+        appPrefs.clearAppPassword()
+        _appPasswordEnabled.value = false
+        _appPasswordLength.value = 0
+        _biometricEnabled.value = false
+        _isAppLocked.value = false
+    }
+
+    fun verifyAppPassword(plain: String): Boolean = appPrefs.verifyAppPassword(plain)
+
+    /** 开启/关闭指纹识别快速解锁（必须在密码保护开启状态下） */
+    fun setBiometricEnabled(v: Boolean) {
+        val enable = v && appPrefs.hasAppPassword()
+        appPrefs.setBiometricEnabled(enable)
+        _biometricEnabled.value = enable
+    }
+
+    fun setAutoLockDelayMinutes(v: Int) {
+        appPrefs.setAutoLockDelayMinutes(v)
+        _autoLockDelayMinutes.value = appPrefs.autoLockDelayMinutes()
+    }
+
+    fun unlockApp() { _isAppLocked.value = false }
+
+    /** Activity 切到后台：立即锁定模式下马上上锁，并记录时间供延迟模式判断 */
+    fun onAppBackgrounded() {
+        if (!appPrefs.hasAppPassword()) return
+        lastBackgroundAt = System.currentTimeMillis()
+        if (appPrefs.autoLockDelayMinutes() == 0) _isAppLocked.value = true
+    }
+
+    /** Activity 回到前台：超过设定的后台时长后重新上锁 */
+    fun onAppForegrounded() {
+        if (!appPrefs.hasAppPassword()) {
+            _isAppLocked.value = false
+            return
+        }
+        val delay = appPrefs.autoLockDelayMinutes()
+        if (delay > 0 && System.currentTimeMillis() - lastBackgroundAt >= delay * 60_000L) {
+            _isAppLocked.value = true
+        }
+    }
+
+    /** 每月支出预算金额（0=未设置） */
+    private val _monthlyBudget = MutableStateFlow(appPrefs.monthlyBudget())
+    val monthlyBudget: StateFlow<Double> = _monthlyBudget.asStateFlow()
+    fun setMonthlyBudget(v: Double) {
+        appPrefs.setMonthlyBudget(v)
+        _monthlyBudget.value = v.coerceAtLeast(0.0)
+    }
+
+    /** 历史标签集合（供记账时快捷点选） */
+    private val _tagHistory = MutableStateFlow(appPrefs.tagHistory())
+    val tagHistory: StateFlow<Set<String>> = _tagHistory.asStateFlow()
+
+    /** 记住用户用过的标签，供下次快捷点选 */
+    fun rememberTags(tags: Collection<String>) {
+        appPrefs.rememberTags(tags)
+        _tagHistory.value = appPrefs.tagHistory()
+    }
+
+    /** 覆盖历史标签集合（标签管理页使用） */
+    fun setTagHistory(tags: Collection<String>) {
+        appPrefs.setTagHistory(tags)
+        _tagHistory.value = appPrefs.tagHistory()
+    }
+
+    /** 重命名标签：同步更新历史标签、所有账单与周期规则，回调返回受影响的账单数 */
+    fun renameTag(oldName: String, newName: String, onDone: ((Int) -> Unit)? = null) =
+        viewModelScope.launch {
+            val old = oldName.trim().replace("#", "")
+            val new = newName.trim().replace("#", "").replace(Regex("[,\\s，]+"), "")
+            if (old.isBlank() || new.isBlank() || old == new) return@launch
+            var affected = 0
+            val recordUpdates = mutableListOf<RecordEntity>()
+            for (r in dao.allRecordsOnce()) {
+                val list = r.tagList()
+                if (old !in list) continue
+                affected++
+                recordUpdates += r.copy(tags = joinTags(list.map { if (it == old) new else it }))
+            }
+            val ruleUpdates = mutableListOf<RecurringRule>()
+            for (rule in dao.recurringRules().first()) {
+                val list = rule.tagList()
+                if (old !in list) continue
+                ruleUpdates += rule.copy(tags = joinTags(list.map { if (it == old) new else it }))
+            }
+            dao.updateRecords(recordUpdates)
+            dao.updateRecurringRules(ruleUpdates)
+            setTagHistory(_tagHistory.value.map { if (it == old) new else it } + new)
+            withContext(Dispatchers.Main) { onDone?.invoke(affected) }
+        }
+
+    /** 删除标签：同步从历史标签、所有账单与周期规则中移除，回调返回受影响的账单数 */
+    fun deleteTag(name: String, onDone: ((Int) -> Unit)? = null) = viewModelScope.launch {
+        val clean = name.trim().replace("#", "")
+        if (clean.isBlank()) return@launch
+        var affected = 0
+        val recordUpdates = mutableListOf<RecordEntity>()
+        for (r in dao.allRecordsOnce()) {
+            val list = r.tagList()
+            if (clean !in list) continue
+            affected++
+            recordUpdates += r.copy(tags = joinTags(list.filterNot { it == clean }))
+        }
+        val ruleUpdates = mutableListOf<RecurringRule>()
+        for (rule in dao.recurringRules().first()) {
+            val list = rule.tagList()
+            if (clean !in list) continue
+            ruleUpdates += rule.copy(tags = joinTags(list.filterNot { it == clean }))
+        }
+        dao.updateRecords(recordUpdates)
+        dao.updateRecurringRules(ruleUpdates)
+        setTagHistory(_tagHistory.value.filterNot { it == clean })
+        withContext(Dispatchers.Main) { onDone?.invoke(affected) }
+    }
+
     // ---------- 自动同步开关（账单/记物各有：改动自动同步 + 退出前自动同步） ----------
     private val _autoSyncBillsOnChange = MutableStateFlow(appPrefs.autoSyncBillsOnChange())
     val autoSyncBillsOnChange: StateFlow<Boolean> = _autoSyncBillsOnChange.asStateFlow()
@@ -536,6 +700,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         buildStats(list.filter { it.timestamp >= start && it.timestamp < end }, cats)
     }.stateIn(viewModelScope, eager, MonthStats(0.0, 0.0, emptyList(), emptyList()))
 
+    /**
+     * 本月计入预算的支出：与账单详情页既有「不计入预算」开关联动（record_detail_extras 的 {id}_noBudget）。
+     * 依赖 monthlyBudget 触发重算，确保修改预算金额后立即刷新。
+     */
+    private val _budgetRevision = MutableStateFlow(0)
+    /** 账单详情切换「不计入预算」后调用，触发预算已用金额重算 */
+    fun notifyBudgetChanged() { _budgetRevision.value++ }
+
+    val monthlyBudgetUsed: StateFlow<Double> = combine(records, monthlyBudget, _budgetRevision) { list, _, _ ->
+        val ym = YearMonth.now()
+        val start = ym.atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val end = ym.plusMonths(1).atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val extras = getApplication<Application>()
+            .getSharedPreferences("record_detail_extras", Application.MODE_PRIVATE)
+        val excluded = extras.all.filter { (k, v) -> k.endsWith("_noBudget") && v == true }
+            .mapNotNull { (k, _) -> k.removeSuffix("_noBudget").toLongOrNull() }.toSet()
+        list.filter { it.type == 0 && it.timestamp >= start && it.timestamp < end && it.id !in excluded }
+            .sumOf { it.amount }
+    }.stateIn(viewModelScope, eager, 0.0)
+
     fun prevMonth() { _month.value = _month.value.minusMonths(1) }
     fun nextMonth() { _month.value = _month.value.plusMonths(1) }
     fun setMonth(ym: YearMonth) { _month.value = ym }
@@ -651,9 +835,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         type: Int, categoryId: Long, amount: Double, note: String, timestamp: Long,
         bookId: Long = _currentBookId.value,
         source: Int = RecordSource.MANUAL,
-        imageUri: android.net.Uri? = null
+        imageUri: android.net.Uri? = null,
+        tags: String = ""
     ) = viewModelScope.launch {
-        val id = dao.addRecord(RecordEntity(0, amount, type, categoryId, note, timestamp, bookId, source))
+        val cleanTags = joinTags(tags.parseTags())
+        rememberTags(tags.parseTags())
+        val id = dao.addRecord(
+            RecordEntity(0, amount, type, categoryId, note, timestamp, bookId, source, tags = cleanTags)
+        )
         if (imageUri != null) {
             val path = saveImageToAttachments(imageUri)
             if (path != null) dao.addAttachment(Attachment(0, id, path))
@@ -669,9 +858,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         type: Int, categoryId: Long, amount: Double, note: String, timestamp: Long,
         bookId: Long, source: Int, imageUri: android.net.Uri?,
         itemName: String, itemCategoryId: Long,
+        tags: String = "",
         onDone: (() -> Unit)? = null
     ) = viewModelScope.launch {
-        val recordId = dao.addRecord(RecordEntity(0, amount, type, categoryId, note, timestamp, bookId, source))
+        val cleanTags = joinTags(tags.parseTags())
+        rememberTags(tags.parseTags())
+        val recordId = dao.addRecord(
+            RecordEntity(0, amount, type, categoryId, note, timestamp, bookId, source, tags = cleanTags)
+        )
         if (imageUri != null) {
             val path = saveImageToAttachments(imageUri)
             if (path != null) dao.addAttachment(Attachment(0, recordId, path))
@@ -687,7 +881,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             dao.updateRecord(RecordEntity(
                 id = recordId, amount = amount, type = type, categoryId = categoryId,
                 note = note.trim(), timestamp = timestamp, bookId = bookId, source = source,
-                importBatchId = 0, itemId = itemId
+                importBatchId = 0, itemId = itemId, tags = cleanTags
             ))
         }
         withContext(Dispatchers.Main) { onDone?.invoke() }
@@ -718,6 +912,85 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         list.forEach { dao.deleteAttachmentsFor(it.id) }
         dao.deleteRecords(list)
+    }
+
+    // ---------- 周期记账 ----------
+    val recurringRules: StateFlow<List<RecurringRule>> =
+        dao.recurringRules().stateIn(viewModelScope, eager, emptyList())
+
+    fun saveRecurringRule(rule: RecurringRule, onDone: ((Long) -> Unit)? = null) =
+        viewModelScope.launch {
+            val id = if (rule.id == 0L) dao.addRecurringRule(rule) else {
+                dao.updateRecurringRule(rule)
+                rule.id
+            }
+            rememberTags(rule.tagList())
+            withContext(Dispatchers.Main) { onDone?.invoke(id) }
+        }
+
+    fun deleteRecurringRule(rule: RecurringRule) = viewModelScope.launch {
+        dao.deleteRecurringRule(rule)
+    }
+
+    fun setRecurringRuleEnabled(rule: RecurringRule, enabled: Boolean) = viewModelScope.launch {
+        dao.updateRecurringRule(rule.copy(enabled = enabled))
+    }
+
+    /** 手动立即生成一笔账单，并把下次日期推进到下一周期 */
+    fun generateRecurringNow(rule: RecurringRule, onDone: (() -> Unit)? = null) =
+        viewModelScope.launch(Dispatchers.IO) {
+            val today = LocalDate.now(zone)
+            val target = maxOf(today, java.time.Instant.ofEpochMilli(rule.nextDate).atZone(zone).toLocalDate())
+            val ts = target.atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
+            dao.addRecord(
+                RecordEntity(0, rule.amount, rule.type, rule.categoryId, rule.note, ts,
+                    rule.bookId, RecordSource.MANUAL, tags = joinTags(rule.tagList()))
+            )
+            rememberTags(rule.tagList())
+            val next = rule.nextOccurrence(target, zone)
+            dao.updateRecurringRule(
+                rule.copy(
+                    nextDate = next.atStartOfDay(zone).toInstant().toEpochMilli(),
+                    lastGeneratedAt = System.currentTimeMillis()
+                )
+            )
+            withContext(Dispatchers.Main) { onDone?.invoke() }
+        }
+
+    /**
+     * 启动时补齐所有已到期的启用规则。按规则逐个周期推进直到超过今天，
+     * 单条最多补 24 期，防止异常久远的起始日期一次生成过多账单。
+     */
+    fun processDueRecurringRules() = viewModelScope.launch(Dispatchers.IO) {
+        val rules = dao.allRecurringRulesOnce().filter { it.enabled }
+        if (rules.isEmpty()) return@launch
+        val today = LocalDate.now(zone)
+        val newRecords = mutableListOf<RecordEntity>()
+        val updates = mutableListOf<RecurringRule>()
+        rules.forEach { rule ->
+            var cur = java.time.Instant.ofEpochMilli(rule.nextDate).atZone(zone).toLocalDate()
+            var count = 0
+            while (cur <= today && count < 24) {
+                val ts = cur.atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
+                newRecords.add(
+                    RecordEntity(0, rule.amount, rule.type, rule.categoryId, rule.note, ts,
+                        rule.bookId, RecordSource.MANUAL, tags = joinTags(rule.tagList()))
+                )
+                rememberTags(rule.tagList())
+                cur = rule.nextOccurrence(cur, zone)
+                count++
+            }
+            if (count > 0) {
+                updates.add(
+                    rule.copy(
+                        nextDate = cur.atStartOfDay(zone).toInstant().toEpochMilli(),
+                        lastGeneratedAt = System.currentTimeMillis()
+                    )
+                )
+            }
+        }
+        if (newRecords.isNotEmpty()) dao.insertRecords(newRecords)
+        if (updates.isNotEmpty()) dao.updateRecurringRules(updates)
     }
 
     /** 按 id 集合取账单（批量操作/统计明细用） */
@@ -1295,5 +1568,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     init {
         watchChangesForAutoSync()
         watchItemsForReminders()
+        processDueRecurringRules()
     }
 }

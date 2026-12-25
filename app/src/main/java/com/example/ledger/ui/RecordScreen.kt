@@ -42,6 +42,8 @@ import kotlinx.coroutines.launch
 import com.example.ledger.data.Attachment
 import com.example.ledger.data.Category
 import com.example.ledger.data.RecordSource
+import com.example.ledger.data.joinTags
+import com.example.ledger.data.parseTags
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
@@ -66,6 +68,8 @@ fun RecordScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
     }
     var selectedCat by remember { mutableLongStateOf(existing?.categoryId ?: 0L) }
     var note by remember { mutableStateOf(existing?.note ?: "") }
+    var tags by remember { mutableStateOf(existing?.tags ?: "") }
+    val tagHistory by vm.tagHistory.collectAsState()
     var timestamp by remember { mutableLongStateOf(existing?.timestamp ?: System.currentTimeMillis()) }
     var bookId by remember { mutableLongStateOf(existing?.bookId ?: vm.currentBookId.value) }
     var source by remember { mutableIntStateOf(existing?.source ?: RecordSource.MANUAL) }
@@ -136,23 +140,25 @@ fun RecordScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
                 vm.addRecordWithItem(
                     type, selectedCat, value, note.trim(), timestamp,
                     bookId = bookId, source = source, imageUri = pendingUri,
-                    itemName = itemName.trim(), itemCategoryId = itemCatId
+                    itemName = itemName.trim(), itemCategoryId = itemCatId, tags = tags
                 )
             } else {
                 vm.addRecord(
                     type, selectedCat, value, note.trim(), timestamp,
-                    bookId = bookId, source = source, imageUri = pendingUri
+                    bookId = bookId, source = source, imageUri = pendingUri, tags = tags
                 )
             }
         } else {
+            vm.rememberTags(tags.parseTags())
             existing?.copy(
                 type = type, categoryId = selectedCat, amount = value,
-                note = note.trim(), timestamp = timestamp, bookId = bookId, source = source
+                note = note.trim(), timestamp = timestamp, bookId = bookId, source = source,
+                tags = joinTags(tags.parseTags())
             )?.let { vm.updateRecord(it) }
         }
         if (again && id == 0L) {
             amountText = ""
-            note = ""; pendingUri = null; itemName = ""; alsoAddItem = false
+            note = ""; tags = ""; pendingUri = null; itemName = ""; alsoAddItem = false
             timestamp = System.currentTimeMillis()
         } else {
             nav.popBackStack()
@@ -285,7 +291,7 @@ fun RecordScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         val sign = if (type == 0) "-" else "+"
-                        val signColor = if (type == 0) MaterialTheme.colorScheme.error else billIncomeGreen
+                        val signColor = if (type == 0) expenseAmountColor() else incomeAmountColor()
                         // 符号只在显示层加前缀；value 保持纯数字，光标不会因 value 变化而跳位。
                         // OffsetMapping 把光标偏移 +1（跳过前缀符号），保证编辑定位正确。
                         val signTransform = VisualTransformation { text ->
@@ -339,6 +345,7 @@ fun RecordScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
                         color = MaterialTheme.colorScheme.outline.copy(0.12f))
                     NoteEditRow(note, placeholder = "点击添加备注",
                         onSave = { note = it })
+                    TagEditRow(tags, tagHistory, onSave = { tags = it })
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         InfoChip(Icons.Filled.CalendarMonth,
                             "${dateFmt.format(Date(timestamp))} ${timeFmt.format(Date(timestamp))}") {

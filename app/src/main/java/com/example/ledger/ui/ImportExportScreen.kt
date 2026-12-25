@@ -711,7 +711,7 @@ private fun ImportPreviewDialog(
                             Text(
                                 (if (r.type == 0) "-" else "+") + "¥%.2f".format(Locale.CHINA, r.amount),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (r.type == 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                                color = if (r.type == 0) expenseAmountColor() else incomeAmountColor()
                             )
                         }
                     }

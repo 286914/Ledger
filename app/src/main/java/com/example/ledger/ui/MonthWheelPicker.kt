@@ -50,7 +50,8 @@ fun MonthWheelDialog(
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp
         ) {
             Column(Modifier.padding(horizontal = 24.dp, vertical = 20.dp)) {
                 Row(
@@ -126,7 +127,8 @@ fun DateWheelDialog(
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp
         ) {
             Column(Modifier.padding(horizontal = 20.dp, vertical = 20.dp)) {
                 Text(
@@ -186,7 +188,8 @@ fun YearWheelDialog(
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp
         ) {
             Column(Modifier.padding(horizontal = 32.dp, vertical = 20.dp)) {
                 Box(Modifier.fillMaxWidth(), Alignment.Center) {

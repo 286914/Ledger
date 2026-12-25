@@ -51,7 +51,6 @@ import java.time.YearMonth
 import java.time.ZoneId
 import java.util.Locale
 
-private val incomeGreen = Color(0xFF2E7D32)
 private val DAY_CELL_HEIGHT = 48.dp
 private fun plainMoney(v: Double): String = "%,.2f".format(Locale.CHINA, v)
 
@@ -91,6 +90,8 @@ fun CalendarScreen(vm: AppViewModel, nav: NavHostController) {
     val summaries by vm.calendarDaySummaries.collectAsState()
     val records by vm.records.collectAsState()
     val catMap by vm.categoryMap.collectAsState()
+    val simpleCategoryLabels by vm.simpleCategoryLabels.collectAsState()
+    val showLunar by vm.showCalendarLunar.collectAsState()
     val zone = remember { ZoneId.systemDefault() }
     val today = remember { LocalDate.now() }
 
@@ -249,9 +250,9 @@ fun CalendarScreen(vm: AppViewModel, nav: NavHostController) {
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
-                    Text("收 ${plainMoney(monthIncome)}", color = incomeGreen,
+                    Text("收 ${plainMoney(monthIncome)}", color = incomeAmountColor(),
                         style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
-                    Text("支 ${plainMoney(monthExpense)}", color = MaterialTheme.colorScheme.error,
+                    Text("支 ${plainMoney(monthExpense)}", color = expenseAmountColor(),
                         style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
                     Text("余 ${plainMoney(monthIncome - monthExpense)}",
                         style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
@@ -363,6 +364,7 @@ fun CalendarScreen(vm: AppViewModel, nav: NavHostController) {
                                 selectedDate = if (isCenter) selectedDate else LocalDate.MIN,
                                 today = if (isCenter) today else LocalDate.MIN,
                                 interactive = isCenter,
+                                showLunar = showLunar,
                                 modifier = Modifier
                                     .width(pageWidth)
                                     .offset {
@@ -378,20 +380,37 @@ fun CalendarScreen(vm: AppViewModel, nav: NavHostController) {
 
             // ---------- 当日汇总：固定在日历下方，不参与滚动 ----------
             WhiteCard(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("${selectedDate.monthValue}月${selectedDate.dayOfMonth}日",
-                        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Text("收 ${plainMoney(dayIncome)}", color = incomeGreen,
-                            style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
-                        Text("支 ${plainMoney(dayExpense)}", color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
-                        Text("余 ${plainMoney(dayIncome - dayExpense)}",
-                            style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("${selectedDate.monthValue}月${selectedDate.dayOfMonth}日",
+                            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Text("收 ${plainMoney(dayIncome)}", color = incomeAmountColor(),
+                                style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold,
+                                maxLines = 1, softWrap = false)
+                            Text("支 ${plainMoney(dayExpense)}", color = expenseAmountColor(),
+                                style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold,
+                                maxLines = 1, softWrap = false)
+                            Text("余 ${plainMoney(dayIncome - dayExpense)}",
+                                style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold,
+                                maxLines = 1, softWrap = false)
+                        }
+                    }
+                    // 当天有账单时只显示当日收支，不显示农历/节日
+                    if (showLunar && dayRecs.isEmpty()) {
+                        val lunarMd = com.example.ledger.data.LunarUtil.lunarMonthDay(selectedDate)
+                        val special = com.example.ledger.data.LunarUtil.dayLabel(selectedDate)
+                        val suffix = if (special.isNotBlank() && special != lunarMd && !lunarMd.endsWith(special))
+                            " · $special" else ""
+                        if (lunarMd.isNotBlank()) {
+                            Text("农历$lunarMd$suffix", style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.outline,
+                                modifier = Modifier.padding(top = 2.dp))
+                        }
                     }
                 }
             }
@@ -415,10 +434,7 @@ fun CalendarScreen(vm: AppViewModel, nav: NavHostController) {
                         WhiteCard(Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) {
                             dayRecs.forEachIndexed { i, rec ->
                                 val cat = catMap[rec.categoryId]
-                                val label = if (cat != null && cat.parentId != 0L) {
-                                    val parent = catMap[cat.parentId]
-                                    if (parent != null) "${parent.name}·${cat.name}" else cat.name
-                                } else null
+                                val label = billCategoryLabel(cat, catMap, simpleCategoryLabels)
                                 CompactBillRow(
                                     rec = rec,
                                     cat = cat,
@@ -462,6 +478,7 @@ private fun CalendarGrid(
     selectedDate: LocalDate,
     today: LocalDate,
     interactive: Boolean = true,
+    showLunar: Boolean = false,
     modifier: Modifier = Modifier,
     onSelect: (LocalDate) -> Unit
 ) {
@@ -487,6 +504,7 @@ private fun CalendarGrid(
                             selected = date == selectedDate,
                             isToday = date == today,
                             interactive = interactive,
+                            showLunar = showLunar,
                             modifier = Modifier.weight(1f),
                             onClick = { onSelect(date) }
                         )
@@ -506,6 +524,7 @@ private fun DayCell(
     selected: Boolean,
     isToday: Boolean,
     interactive: Boolean = true,
+    showLunar: Boolean = false,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
@@ -531,8 +550,11 @@ private fun DayCell(
         else -> 8.5.sp
     }
     val hasBill = summary != null
-    // 相邻页不算农历（ICU 换算较重），只在中央可交互页计算；优先显示节日/节气，否则农历
-    val lunar = if (interactive) com.example.ledger.data.LunarUtil.dayLabel(date) else ""
+    // 有账单的日期只显示当日收支，不显示农历/节日；相邻页不算农历（ICU 换算较重），
+    // 只在中央可交互页且无账单时显示农历，优先节日/节气，否则农历。
+    val lunar = if (interactive && showLunar && !hasBill) com.example.ledger.data.LunarUtil.dayLabel(date) else ""
+    val lunarColor = if (date.dayOfWeek.value > 5) MaterialTheme.colorScheme.error.copy(0.75f)
+                     else MaterialTheme.colorScheme.outline
     val cellMod = if (interactive) {
         modifier.height(DAY_CELL_HEIGHT).padding(1.dp).clip(RoundedCornerShape(8.dp))
             .background(bg).clickable(onClick = onClick)
@@ -553,29 +575,28 @@ private fun DayCell(
                 color = fg
             )
             if (hasBill) {
-                // 有账单：显示支出/收入金额
-                val es = amtSize(expText)
+                // 有账单：只显示支出/收入金额，农历与节日让位给收支
                 Text(
                     expText,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = es, lineHeight = 8.sp),
-                    color = if (expense > 0) MaterialTheme.colorScheme.error else outline,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = amtSize(expText), lineHeight = 8.sp),
+                    color = if (expense > 0) expenseAmountColor() else outline,
                     maxLines = 1, softWrap = false
                 )
-                val isz = amtSize(incText)
                 Text(
                     incText,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = isz, lineHeight = 8.sp),
-                    color = if (income > 0) incomeGreen else outline,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = amtSize(incText), lineHeight = 8.sp),
+                    color = if (income > 0) incomeAmountColor() else outline,
                     maxLines = 1, softWrap = false
                 )
             } else if (lunar.isNotBlank()) {
-                // 无账单：用农历占位
+                // 无账单：用农历/节日占位
                 Text(
                     lunar,
                     fontSize = 9.sp,
                     lineHeight = 10.sp,
-                    color = if (date.dayOfWeek.value > 5) MaterialTheme.colorScheme.error.copy(0.75f)
-                            else MaterialTheme.colorScheme.outline,
+                    color = lunarColor,
                     maxLines = 1, softWrap = false
                 )
             }

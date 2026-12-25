@@ -35,6 +35,7 @@ fun StatDetailScreen(
 ) {
     val cats by vm.categories.collectAsState()
     val catMap by vm.categoryMap.collectAsState()
+    val simpleCategoryLabels by vm.simpleCategoryLabels.collectAsState()
     val allRecs by vm.allRecords.collectAsState()
     val cat = catMap[categoryId]
     // 统计页可能选了多个账本：-1=全部账本，否则为下划线分隔的账本 id
@@ -139,10 +140,7 @@ fun StatDetailScreen(
                     WhiteCard(Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) {
                         items.forEachIndexed { i, rec ->
                             val recCat = catMap[rec.categoryId] ?: cat
-                            val label = if (recCat != null && recCat.parentId != 0L) {
-                                val parent = catMap[recCat.parentId]
-                                if (parent != null) "${parent.name}·${recCat.name}" else recCat.name
-                            } else null
+                            val label = billCategoryLabel(recCat, catMap, simpleCategoryLabels)
                             CompactBillRow(
                                 rec = rec,
                                 cat = recCat,

@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 指纹 / 面部识别解锁 -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <!-- 到期提醒：开机后重排闹钟 -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- 拍照识图：用相机应用拍照，不需要直接访问相机，声明为可选特性 -->

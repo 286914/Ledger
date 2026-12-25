@@ -5,6 +5,9 @@ import androidx.room.*
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.ZoneId
 import java.util.Calendar
 
 /** 默认账本 id（日常账本） */
@@ -74,8 +77,82 @@ data class RecordEntity(
     val bookId: Long = DEFAULT_BOOK_ID,   // 所属账本
     val source: Int = RecordSource.MANUAL,  // 记账方式
     val importBatchId: Long = 0L,          // 0=非导入；>0 对应 import_batches.id
-    @ColumnInfo(defaultValue = "0") val itemId: Long = 0L  // v8：关联物品 id（0=无），与 ItemEntity.recordId 双向对应
+    @ColumnInfo(defaultValue = "0") val itemId: Long = 0L,  // v8：关联物品 id（0=无），与 ItemEntity.recordId 双向对应
+    @ColumnInfo(defaultValue = "''") val tags: String = ""   // v11：账单标签（英文逗号分隔，标签名不含逗号）
 )
+
+/** 逗号分隔的标签字符串拆分：兼容空串与连续逗号 */
+fun String.parseTags(): List<String> =
+    split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+
+/** 账单标签拆分 */
+fun RecordEntity.tagList(): List<String> = tags.parseTags()
+
+/** 周期规则标签拆分 */
+fun RecurringRule.tagList(): List<String> = tags.parseTags()
+
+/** 把标签列表规范化为存储字符串（去掉逗号、#，去重） */
+fun joinTags(tags: List<String>): String =
+    tags.map { it.trim().replace(",", " ").replace("#", "").replace("\n", " ") }
+        .filter { it.isNotEmpty() }.distinct().joinToString(",")
+
+/** 周期单位：0=日 1=周 2=月 3=年 */
+object RecurringUnit {
+    const val DAY = 0
+    const val WEEK = 1
+    const val MONTH = 2
+    const val YEAR = 3
+    fun label(v: Int): String = when (v) {
+        DAY -> "日"
+        WEEK -> "周"
+        YEAR -> "年"
+        else -> "月"
+    }
+}
+
+/**
+ * 周期记账规则：到 [nextDate] 时自动生成一笔账单，并按 [intervalUnit] + [intervalValue] 推进下次日期。
+ * 时间均存本地时区毫秒时间戳；[nextDate] 与 [startDate] 通常为当天 00:00。
+ */
+@Entity(tableName = "recurring_rules", indices = [Index("nextDate")])
+data class RecurringRule(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val amount: Double,
+    val type: Int,           // 0=支出 1=收入
+    val categoryId: Long,
+    val note: String = "",
+    val tags: String = "",
+    val bookId: Long = DEFAULT_BOOK_ID,
+    val intervalUnit: Int = RecurringUnit.MONTH,
+    val intervalValue: Int = 1,
+    val startDate: Long = System.currentTimeMillis(),
+    val nextDate: Long = System.currentTimeMillis(),
+    val lastGeneratedAt: Long = 0L,
+    val enabled: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis()
+) {
+    /** 按周期推进一次；月末日期按自然日历收敛（如 1/31 + 1月 = 2/28） */
+    fun nextOccurrence(after: LocalDate, zone: ZoneId = ZoneId.systemDefault()): LocalDate {
+        val base = after.coerceAtLeast(
+            java.time.Instant.ofEpochMilli(startDate).atZone(zone).toLocalDate()
+        )
+        val step = intervalValue.coerceAtLeast(1).toLong()
+        return when (intervalUnit) {
+            RecurringUnit.DAY -> base.plusDays(step)
+            RecurringUnit.WEEK -> base.plusWeeks(step)
+            RecurringUnit.YEAR -> {
+                val target = base.plusYears(step)
+                target.withDayOfMonth(minOf(base.dayOfMonth, YearMonth.from(target).lengthOfMonth()))
+            }
+            else -> {
+                val target = base.plusMonths(step)
+                target.withDayOfMonth(minOf(base.dayOfMonth, YearMonth.from(target).lengthOfMonth()))
+            }
+        }
+    }
+
+    fun periodLabel(): String = "每$intervalValue${RecurringUnit.label(intervalUnit)}"
+}
 
 /** 物品状态：0=在用 1=闲置 2=已处理 */
 object ItemStatus {
@@ -423,6 +500,21 @@ interface LedgerDao {
 
     @Query("DELETE FROM items") suspend fun clearItems()
     @Query("DELETE FROM item_categories") suspend fun clearItemCategories()
+
+    // ---- 周期记账 ----
+    @Query("SELECT * FROM recurring_rules ORDER BY enabled DESC, nextDate, id")
+    fun recurringRules(): Flow<List<RecurringRule>>
+
+    @Query("SELECT * FROM recurring_rules ORDER BY id")
+    suspend fun allRecurringRulesOnce(): List<RecurringRule>
+
+    @Query("SELECT * FROM recurring_rules WHERE id = :id")
+    suspend fun recurringRuleById(id: Long): RecurringRule?
+
+    @Insert suspend fun addRecurringRule(r: RecurringRule): Long
+    @Update suspend fun updateRecurringRule(r: RecurringRule)
+    @Update suspend fun updateRecurringRules(list: List<RecurringRule>)
+    @Delete suspend fun deleteRecurringRule(r: RecurringRule)
 }
 
 val DEFAULT_CATEGORIES = listOf(
@@ -684,6 +776,26 @@ val MIGRATION_9_10 = object : Migration(9, 10) {
     }
 }
 
+/**
+ * v10 -> v11：账单增加标签字段，新增周期记账规则表。
+ * 默认值字面量必须与 @ColumnInfo(defaultValue) 严格一致（''），否则 Room 迁移校验失败。
+ */
+val MIGRATION_10_11 = object : Migration(10, 11) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `records` ADD COLUMN `tags` TEXT NOT NULL DEFAULT ''")
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `recurring_rules` (" +
+                "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`amount` REAL NOT NULL, `type` INTEGER NOT NULL, `categoryId` INTEGER NOT NULL, " +
+                "`note` TEXT NOT NULL, `tags` TEXT NOT NULL, `bookId` INTEGER NOT NULL, " +
+                "`intervalUnit` INTEGER NOT NULL, `intervalValue` INTEGER NOT NULL, " +
+                "`startDate` INTEGER NOT NULL, `nextDate` INTEGER NOT NULL, " +
+                "`lastGeneratedAt` INTEGER NOT NULL, `enabled` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL)"
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_recurring_rules_nextDate` ON `recurring_rules` (`nextDate`)")
+    }
+}
+
 /** v5 -> v6：新增记物的物品表与物品分类表，并播种内置分类。旧账单数据完全不动。 */
 val MIGRATION_5_6 = object : Migration(5, 6) {
     override fun migrate(db: SupportSQLiteDatabase) {
@@ -712,8 +824,8 @@ val MIGRATION_5_6 = object : Migration(5, 6) {
 
 @Database(
     entities = [LedgerBook::class, Category::class, RecordEntity::class, Attachment::class, ImportBatch::class,
-        ItemCategory::class, ItemEntity::class],
-    version = 10,
+        ItemCategory::class, ItemEntity::class, RecurringRule::class],
+    version = 11,
     exportSchema = false
 )
 abstract class LedgerDatabase : RoomDatabase() {
@@ -723,7 +835,8 @@ abstract class LedgerDatabase : RoomDatabase() {
         @Volatile private var instance: LedgerDatabase? = null
         fun get(ctx: Context): LedgerDatabase = instance ?: synchronized(this) {
             Room.databaseBuilder(ctx.applicationContext, LedgerDatabase::class.java, "ledger.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
+                    MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) {
                         super.onCreate(db)

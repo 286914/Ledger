@@ -32,6 +32,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 /**
@@ -217,6 +218,7 @@ fun MultiSelectHost(
 
     if (showEdit) {
         BatchEditDialog(
+            vm = vm,
             categories = categories,
             books = books,
             onDismiss = { showEdit = false },
@@ -260,6 +262,7 @@ private fun FlatAction(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BatchEditDialog(
+    vm: AppViewModel,
     categories: List<Category>,
     books: List<LedgerBook>,
     onDismiss: () -> Unit,
@@ -271,10 +274,26 @@ private fun BatchEditDialog(
     var field by remember { mutableStateOf<String?>(null) }
     var amountText by remember { mutableStateOf("") }
     var noteText by remember { mutableStateOf("") }
-    var dateText by remember { mutableStateOf("") }
+    var dateMillis by remember { mutableLongStateOf(0L) }
+    var showDatePicker by remember { mutableStateOf(false) }
+    val dateFmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA) }
     var editType by remember { mutableIntStateOf(0) }
     var selectedCatId by remember { mutableStateOf(0L) }
     var selectedBookId by remember { mutableStateOf(0L) }
+    // 分类选择复用识别记账的「选择账单分类」弹窗
+    var showCategoryPicker by remember { mutableStateOf(false) }
+    var pickerType by remember { mutableIntStateOf(editType) }
+    var quickAddParent by remember { mutableStateOf<Long?>(null) }
+    var pendingCatName by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    LaunchedEffect(categories, pendingCatName) {
+        pendingCatName?.let { (name, t) ->
+            categories.firstOrNull { it.name == name && it.type == t }?.let { c ->
+                editType = c.type
+                selectedCatId = c.id
+                pendingCatName = null
+            }
+        }
+    }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -348,24 +367,35 @@ private fun BatchEditDialog(
                         label = { Text("新备注") },
                         modifier = Modifier.fillMaxWidth()
                     )
-                    "日期" -> OutlinedTextField(
-                        value = dateText,
-                        onValueChange = { dateText = it },
-                        label = { Text("新日期（yyyy-MM-dd，时间置为 00:00）") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    "日期" -> {
+                        // 复用添加账单时的日期时间选择器（日历滑动 + 时:分滚轮）
+                        InlineActionRow(
+                            label = "新日期时间",
+                            value = if (dateMillis > 0L) dateFmt.format(Date(dateMillis)) else "",
+                            placeholder = "点击选择日期时间"
+                        ) { showDatePicker = true }
+                        Text("选中账单的日期与时间将一并更新为所选时刻",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.outline)
+                    }
                     "分类" -> {
-                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                            SegmentedButton(selected = editType == 0, onClick = {
-                                editType = 0; selectedCatId = 0L
-                            }, shape = SegmentedButtonDefaults.itemShape(0, 2)) { Text("支出") }
-                            SegmentedButton(selected = editType == 1, onClick = {
-                                editType = 1; selectedCatId = 0L
-                            }, shape = SegmentedButtonDefaults.itemShape(1, 2)) { Text("收入") }
+                        val chosen = categories.firstOrNull { it.id == selectedCatId }
+                        val parentName = chosen?.parentId?.takeIf { it != 0L }
+                            ?.let { pid -> categories.firstOrNull { it.id == pid }?.name }
+                        val chosenLabel = chosen?.let { c ->
+                            if (parentName != null) "$parentName · ${c.name}" else c.name
+                        } ?: ""
+                        InlineActionRow(
+                            label = "目标分类",
+                            value = chosenLabel,
+                            placeholder = "点击选择分类"
+                        ) {
+                            pickerType = editType
+                            showCategoryPicker = true
                         }
-                        Spacer(Modifier.height(8.dp))
-                        CategoryPicker(categories, editType, selectedCatId) { selectedCatId = it }
+                        Text("选择后，选中账单的分类与收支将一并更新为该分类",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.outline)
                     }
                     "账本" -> {
                         books.forEach { b ->
@@ -408,19 +438,76 @@ private fun BatchEditDialog(
                             when (field) {
                                 "金额" -> amount = amountText.toDoubleOrNull().takeIf { it != null && it > 0 }
                                 "备注" -> note = noteText
-                                "日期" -> ts = runCatching {
-                                    SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).parse(dateText)?.time
-                                }.getOrNull()
-                                "分类" -> catId = selectedCatId.takeIf { it != 0L }
+                                "日期" -> ts = dateMillis.takeIf { it > 0L }
+                                "分类" -> {
+                                    catId = selectedCatId.takeIf { it != 0L }
+                                    if (catId != null) type = editType
+                                }
                                 "账本" -> bookId = selectedBookId.takeIf { it != 0L }
                                 "收支" -> type = editType
                             }
                             onApply(amount, catId, note, ts, bookId, type)
                         },
-                        enabled = field != null
+                        enabled = field != null &&
+                            (field != "分类" || selectedCatId != 0L) &&
+                            (field != "日期" || dateMillis > 0L)
                     ) { Text("应用到选中账单") }
                 }
             }
         }
+    }
+
+    // 复用添加账单的日期时间选择器：日历滑动切月 + 时:分滚轮，白色圆弧卡片底色
+    if (showDatePicker) {
+        BillDateTimePickerDialog(
+            initialMillis = dateMillis.takeIf { it > 0L } ?: System.currentTimeMillis(),
+            onConfirm = { dateMillis = it; showDatePicker = false },
+            onDismiss = { showDatePicker = false }
+        )
+    }
+
+    // 与识别记账「选择账单分类」完全一致的弹窗：收支切换 + 一级/二级白卡格子 + 就地新增分类
+    if (showCategoryPicker) {
+        AlertDialog(
+            onDismissRequest = { showCategoryPicker = false },
+            title = { Text("选择账单分类") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    ExpenseIncomeSwitch(type = pickerType, onChange = { pickerType = it })
+                    Spacer(Modifier.height(10.dp))
+                    CategoryPickerCard(
+                        cats = categories,
+                        type = pickerType,
+                        selected = selectedCatId,
+                        onPick = { id ->
+                            editType = pickerType
+                            selectedCatId = id
+                            showCategoryPicker = false
+                        },
+                        onAddCategory = { pid -> quickAddParent = pid },
+                        onExpandSelect = { id ->
+                            editType = pickerType
+                            selectedCatId = id
+                        }
+                    )
+                }
+            },
+            confirmButton = { TextButton(onClick = { showCategoryPicker = false }) { Text("关闭") } }
+        )
+    }
+
+    quickAddParent?.let { pid ->
+        CategoryQuickAddDialog(
+            parentId = pid,
+            parentName = categories.firstOrNull { it.id == pid }?.name,
+            type = pickerType,
+            defaultColor = categories.firstOrNull { it.id == pid }?.colorHex ?: "#42A5F5",
+            onDismiss = { quickAddParent = null },
+            onSave = { c ->
+                vm.addCategory(c)
+                pendingCatName = c.name to pickerType
+                quickAddParent = null
+            }
+        )
     }
 }

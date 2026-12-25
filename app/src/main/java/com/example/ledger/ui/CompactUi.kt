@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -14,6 +16,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -21,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ledger.data.Category
 import com.example.ledger.data.RecordEntity
+import com.example.ledger.data.tagList
 
 /**
  * 悬浮毛玻璃导航胶囊的几何尺寸（全局唯一定义）。
@@ -43,6 +48,44 @@ val MainBottomBarCornerRadiusNoLabels = 22.dp
 
 /** 当前是否处于「无文字紧凑导航」模式，由 [MainActivity] 根据「底部导航显示文字」提供。 */
 val LocalCompactNavBar = staticCompositionLocalOf { false }
+
+/** 金额配色方案：0=支出红/收入绿（默认），1=支出绿/收入红 */
+val LocalAmountColorMode = staticCompositionLocalOf { 0 }
+
+val billIncomeGreen = Color(0xFF2E7D32)
+
+/** 当前配色方案下的支出金额颜色 */
+@Composable
+fun expenseAmountColor(): Color =
+    if (LocalAmountColorMode.current == 1) billIncomeGreen else MaterialTheme.colorScheme.error
+
+/** 当前配色方案下的收入金额颜色 */
+@Composable
+fun incomeAmountColor(): Color =
+    if (LocalAmountColorMode.current == 1) MaterialTheme.colorScheme.error else billIncomeGreen
+
+/** 标签胶囊：淡蓝色椭圆底（深色主题下相应加深），全应用统一使用 */
+@Composable
+fun tagChipBackground(): Color =
+    if (MaterialTheme.colorScheme.surface.luminance() < 0.5f)
+        Color(0xFF1E3A5F) else Color(0xFFE3F2FD)
+
+/** 标签胶囊文字色：与淡蓝底形成清晰对比的蓝色 */
+@Composable
+fun tagChipContentColor(): Color =
+    if (MaterialTheme.colorScheme.surface.luminance() < 0.5f)
+        Color(0xFFB3D8FF) else Color(0xFF1565C0)
+
+/**
+ * 账单分类显示名：二级分类默认显示「一级·二级」；
+ * 开启分类精简（[simple]=true）后只显示二级分类名。
+ */
+fun billCategoryLabel(cat: Category?, catMap: Map<Long, Category>, simple: Boolean): String? {
+    if (cat == null) return null
+    if (simple || cat.parentId == 0L) return cat.name
+    val parent = catMap[cat.parentId] ?: return cat.name
+    return "${parent.name}·${cat.name}"
+}
 
 @Composable
 fun currentBottomBarHeight(): Dp =
@@ -125,12 +168,37 @@ fun CompactBillRow(
         )
         Spacer(Modifier.width(glyphSpacing))
         Column(Modifier.weight(1f)) {
-            Text(
-                label ?: cat?.name ?: "已删除分类",
-                style = titleStyle,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+            // 标签紧跟分类名之后，保留固定间隔，随分类长短自动顺延；空间不足时整组换行，不挤压金额
+            val tags = rec.tagList()
+            // 同行标签只比备注略大一档，垂直居中于分类行内，不突出
+            val inlineTagStyle = noteStyle.copy(
+                fontSize = noteStyle.fontSize * 1.15f,
+                lineHeight = noteStyle.lineHeight * 1.15f
             )
+            val tagTopOffset = with(LocalDensity.current) {
+                (titleStyle.lineHeight.toDp() - inlineTagStyle.lineHeight.toDp()) / 2
+            }
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    label ?: cat?.name ?: "已删除分类",
+                    style = titleStyle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (tags.isNotEmpty()) {
+                    Row(
+                        Modifier.padding(top = tagTopOffset.coerceAtLeast(0.dp)),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        tags.forEach { TagPill(it, compact = true, inlineStyle = inlineTagStyle) }
+                    }
+                }
+            }
             val timeText = if (showTime) {
                 java.text.SimpleDateFormat("HH:mm", java.util.Locale.CHINA)
                     .format(java.util.Date(rec.timestamp))
@@ -153,12 +221,10 @@ fun CompactBillRow(
             (if (rec.type == 0) "-" else "+") + money(rec.amount),
             fontWeight = FontWeight.Bold,
             style = amountStyle,
-            color = if (rec.type == 0) MaterialTheme.colorScheme.error else billIncomeGreen
+            color = if (rec.type == 0) expenseAmountColor() else incomeAmountColor()
         )
     }
 }
-
-val billIncomeGreen = androidx.compose.ui.graphics.Color(0xFF2E7D32)
 
 /** 统一白色圆角卡片容器，避免各页面重复写颜色与圆角。 */
 @Composable

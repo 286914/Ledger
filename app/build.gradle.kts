@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.ledger"
         minSdk = 24                // API 24+ 用 java.time，靠 desugaring 兜底
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.1.1"
+        versionCode = 6
+        versionName = "1.2.0"
         // 只保留主流真机 ABI（体积优化）
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         // 只打包中文/英文资源，剔除其余语言（体积优化）
@@ -47,6 +47,8 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.activity:activity-compose:1.9.3")
+    // 指纹 / 面部识别解锁（AndroidX BiometricPrompt，兼容 API 23+）
+    implementation("androidx.biometric:biometric:1.4.0-alpha05")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.navigation:navigation-compose:2.8.5")

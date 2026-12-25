@@ -429,7 +429,7 @@ fun ItemDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
                             }
                             Text("${if (r.type == 0) "-" else "+"}${money(r.amount)}",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = if (r.type == 0) MaterialTheme.colorScheme.error else Color(0xFF2E7D32))
+                                color = if (r.type == 0) expenseAmountColor() else incomeAmountColor())
                         }
                     }
                 }

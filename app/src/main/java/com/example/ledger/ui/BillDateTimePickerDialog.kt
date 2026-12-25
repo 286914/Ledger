@@ -76,7 +76,8 @@ fun BillDateTimePickerDialog(
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp
         ) {
             BoxWithConstraints(Modifier.fillMaxWidth(0.94f)) {
                 val pageWidth = maxWidth

@@ -34,6 +34,7 @@ class BillDraftState {
     var merchant by mutableStateOf("")
     var goodsDesc by mutableStateOf("")   // 商品说明（识别自「商品说明」行，供规则双条件匹配）
     var note by mutableStateOf("")        // 最终写入账单的备注（命中规则时按 noteMode 自动填写）
+    var tags by mutableStateOf("")        // 账单标签（逗号分隔）
     var noteFromRule by mutableStateOf(false)
     var noteUserEdited by mutableStateOf(false)
     var catId by mutableLongStateOf(0L)
@@ -124,6 +125,7 @@ fun BillDraftEditor(
     var bookExpanded by remember { mutableStateOf(false) }
     var itemCatExpanded by remember { mutableStateOf(false) }
     val autoSaveAttachment by vm.autoSaveScanAttachment.collectAsState()
+    val tagHistory by vm.tagHistory.collectAsState()
     val itemCats by vm.itemCategories.collectAsState()
     // 没有配置自动分类匹配规则时，商品说明与账单备注两个规则相关输入框都不显示，
     // 商户即最终备注，保持草稿页简洁。
@@ -212,6 +214,8 @@ fun BillDraftEditor(
                 value = chosenCat?.name ?: "点击选择分类",
                 placeholder = "点击选择分类"
             ) { pickerType = draft.type; showCategoryPicker = true }
+
+            TagEditRow(draft.tags, tagHistory, onSave = { draft.tags = it })
 
             LaunchedEffect(draft.type, cats) {
                 val valid = cats.filter { it.type == draft.type }
@@ -332,13 +336,14 @@ fun BillDraftEditor(
                     type = draft.type, categoryId = draft.catId, amount = amountValue,
                     note = finalNote, timestamp = draft.timestamp,
                     bookId = draft.bookId, source = draft.source, imageUri = imageToSave,
-                    itemName = itemName, itemCategoryId = draft.itemCatId
+                    itemName = itemName, itemCategoryId = draft.itemCatId, tags = draft.tags
                 )
             } else {
                 vm.addRecord(
                     type = draft.type, categoryId = draft.catId, amount = amountValue,
                     note = finalNote, timestamp = draft.timestamp,
-                    bookId = draft.bookId, source = draft.source, imageUri = imageToSave
+                    bookId = draft.bookId, source = draft.source, imageUri = imageToSave,
+                    tags = draft.tags
                 )
             }
             Toast.makeText(

@@ -99,6 +99,22 @@ object LunarUtil {
         return result
     }
 
+    /** 纯农历月日（如「冬月十七」「闰二月初一」），用于当日汇总显示 */
+    @Synchronized
+    fun lunarMonthDay(date: LocalDate): String = try {
+        val cal = chineseCalendar(date)
+        if (cal == null) "" else {
+            val lm = cal.get(ChineseCalendar.MONTH) + 1
+            val ld = cal.get(ChineseCalendar.DAY_OF_MONTH)
+            val leap = cal.get(ChineseCalendar.IS_LEAP_MONTH) == 1
+            val month = MONTH_NAMES.getOrNull(lm - 1).orEmpty()
+            val day = DAY_NAMES.getOrNull(ld - 1).orEmpty()
+            (if (leap) "闰$month" else month) + day
+        }
+    } catch (e: Exception) {
+        ""
+    }
+
     /** 当天节气名（仅当月两个节气参与计算），无则 null */
     private fun solarTerm(date: LocalDate): String? {
         val base = (date.year - 1900).toDouble()

@@ -2,7 +2,7 @@ package com.example.ledger.ui
 
 import android.os.Bundle
 import android.widget.Toast
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.*
@@ -41,8 +41,9 @@ import dev.chrisbanes.haze.haze
 import dev.chrisbanes.haze.hazeChild
 import java.text.SimpleDateFormat
 import java.util.*
+import kotlinx.coroutines.delay
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     private val vm: AppViewModel by lazy {
         androidx.lifecycle.ViewModelProvider(this)[AppViewModel::class.java]
     }
@@ -94,8 +95,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        vm.onAppForegrounded()
+    }
+
     override fun onStop() {
         super.onStop()
+        // 切后台按密码保护设置锁定应用
+        vm.onAppBackgrounded()
         // 退出/切后台前自动同步：账单与记物各按自己的开关执行（关闭或次数用尽时内部静默跳过）
         vm.syncOnExit()
     }
@@ -144,7 +152,22 @@ fun LedgerApp(vm: AppViewModel = viewModel()) {
     }
     val showNavLabels by vm.showNavLabels.collectAsState()
     val fontScaleLevel by vm.fontScaleLevel.collectAsState()
+    val amountColorMode by vm.amountColorMode.collectAsState()
+    val isAppLocked by vm.isAppLocked.collectAsState()
+    val appPasswordLength by vm.appPasswordLength.collectAsState()
+    val biometricEnabled by vm.biometricEnabled.collectAsState()
+    var biometricLabel by remember { mutableStateOf(BiometricAuth.availability(context)) }
     val appFontScale = fontScaleValue(fontScaleLevel)
+    // 锁定时禁止系统截屏/最近任务预览泄露账单内容
+    DisposableEffect(isAppLocked) {
+        val window = (context as? android.app.Activity)?.window
+        val flag = android.view.WindowManager.LayoutParams.FLAG_SECURE
+        if (isAppLocked) {
+            biometricLabel = BiometricAuth.availability(context)
+            window?.addFlags(flag)
+        } else window?.clearFlags(flag)
+        onDispose { window?.clearFlags(flag) }
+    }
     var showAddSheet by remember { mutableStateOf(false) }
     // 明细页多选时隐藏外层悬浮"+"按钮，避免它压住底部多选功能区
     var homeSelecting by remember { mutableStateOf(false) }
@@ -181,7 +204,10 @@ fun LedgerApp(vm: AppViewModel = viewModel()) {
     val showFab = route in setOf("home", "calendar", "stats", "items") && !(route == "home" && homeSelecting) && !(route == "items" && itemSelecting)
     val itemFabRoutes = route == "items"
     LedgerTheme(themeMode, fontScale = appFontScale) {
-    CompositionLocalProvider(LocalCompactNavBar provides !showNavLabels) {
+    CompositionLocalProvider(
+        LocalCompactNavBar provides !showNavLabels,
+        LocalAmountColorMode provides amountColorMode
+    ) {
         val isDarkBg = when (themeMode) {
             2 -> true
             1 -> false
@@ -273,8 +299,13 @@ fun LedgerApp(vm: AppViewModel = viewModel()) {
                     )
                 }
                 composable("settings") { SettingsScreen(vm, nav, themeMode) }
+                composable("moreSettings") { MoreSettingsScreen(vm, nav) }
+                composable("appLockSettings") { AppLockSettingsScreen(vm, nav) }
                 composable("themeSettings") { ThemeSettingsScreen(nav, themeMode, onThemeChange = { setTheme(it) }) }
                 composable("fontSettings") { FontSettingsScreen(vm, nav) }
+                composable("amountColorSettings") { AmountColorSettingsScreen(vm, nav) }
+                composable("recurringRules") { RecurringRulesScreen(vm, nav) }
+                composable("tagManage") { TagManageScreen(vm, nav) }
                 composable("update") { UpdateScreen(nav) }
                 composable("categories") { CategoryScreen(vm, nav) }
                 composable("attachmentManage") { AttachmentManageScreen(vm, nav) }
@@ -355,6 +386,35 @@ fun LedgerApp(vm: AppViewModel = viewModel()) {
                 ) {
                     BottomBar(nav, showNavLabels)
                 }
+            }
+            // 密码锁定层：覆盖整个应用，隐藏主界面与导航，阻止返回键绕过
+            fun requestBiometricUnlock() {
+                val activity = context as? FragmentActivity ?: return
+                BiometricAuth.authenticate(
+                    activity,
+                    subtitle = "验证指纹解锁记账本",
+                    onSuccess = { vm.unlockApp() },
+                    onError = { msg ->
+                        Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+                    }
+                )
+            }
+            // 开启指纹解锁时，进入锁屏页自动拉起一次系统指纹验证，无需额外点击
+            LaunchedEffect(isAppLocked) {
+                if (isAppLocked && biometricEnabled && BiometricAuth.availability(context) != null) {
+                    delay(800)
+                    requestBiometricUnlock()
+                }
+            }
+            if (isAppLocked) {
+                AppLockScreen(
+                    passwordLength = appPasswordLength,
+                    biometricEnabled = biometricEnabled && biometricLabel != null,
+                    biometricLabel = biometricLabel,
+                    onVerify = { vm.verifyAppPassword(it) },
+                    onBiometricRequest = { requestBiometricUnlock() },
+                    onUnlocked = { vm.unlockApp() }
+                )
             }
         } // 全屏 Box 结束
     }
@@ -505,7 +565,11 @@ fun HomeScreen(
     val currentBook by vm.currentBook.collectAsState()
     val books by vm.books.collectAsState()
     val showBillTime by vm.showBillTime.collectAsState()
+    val simpleCategoryLabels by vm.simpleCategoryLabels.collectAsState()
+    val monthlyBudget by vm.monthlyBudget.collectAsState()
+    val monthlyBudgetUsed by vm.monthlyBudgetUsed.collectAsState()
     var bookMenu by remember { mutableStateOf(false) }
+    var showBudgetDialog by remember { mutableStateOf(false) }
     val fmt = remember { SimpleDateFormat("yyyy年MM月dd日", Locale.CHINA) }
     val dayZone = remember { java.time.ZoneId.systemDefault() }
 
@@ -620,13 +684,13 @@ fun HomeScreen(
                                 Text("本月支出", style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.outline)
                                 Text(money(stats.expense), fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.error, fontSize = 20.sp)
+                                    color = expenseAmountColor(), fontSize = 20.sp)
                             }
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text("本月收入", style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.outline)
                                 Text(money(stats.income), fontWeight = FontWeight.Bold,
-                                    color = billIncomeGreen, fontSize = 20.sp)
+                                    color = incomeAmountColor(), fontSize = 20.sp)
                             }
                         }
                         HorizontalDivider(
@@ -642,6 +706,58 @@ fun HomeScreen(
                                 style = MaterialTheme.typography.bodyLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary)
+                        }
+                        HorizontalDivider(
+                            Modifier.padding(horizontal = 16.dp),
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outline.copy(0.1f)
+                        )
+                        // 月度预算：与本月结余同卡，点击任意位置设置/修改预算
+                        Row(
+                            Modifier.fillMaxWidth().clickable { showBudgetDialog = true }
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (monthlyBudget <= 0.0) {
+                                Text("设置月度预算", style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.weight(1f))
+                                Icon(Icons.Filled.ChevronRight, null,
+                                    Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
+                            } else {
+                                val over = monthlyBudgetUsed > monthlyBudget
+                                val ratio = (monthlyBudgetUsed / monthlyBudget).toFloat().coerceIn(0f, 1f)
+                                Column(Modifier.weight(1f)) {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("预算 ${money(monthlyBudget)} · 已用 ${money(monthlyBudgetUsed)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.outline)
+                                        Text(
+                                            if (over) "超支 ${money(monthlyBudgetUsed - monthlyBudget)}"
+                                            else "剩余 ${money(monthlyBudget - monthlyBudgetUsed)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (over) expenseAmountColor()
+                                                   else MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    Spacer(Modifier.height(5.dp))
+                                    LinearProgressIndicator(
+                                        progress = { ratio },
+                                        modifier = Modifier.fillMaxWidth().height(5.dp)
+                                            .clip(RoundedCornerShape(50)),
+                                        color = if (over) expenseAmountColor() else LedgerGreen,
+                                        trackColor = MaterialTheme.colorScheme.surfaceVariant
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Icon(Icons.Filled.ChevronRight, null,
+                                    Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
+                            }
                         }
                     }
                 }
@@ -659,10 +775,7 @@ fun HomeScreen(
                     WhiteCard(Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) {
                         items.forEachIndexed { i, rec ->
                             val cat = catMap[rec.categoryId]
-                            val label = if (cat != null && cat.parentId != 0L) {
-                                val parent = catMap[cat.parentId]
-                                if (parent != null) "${parent.name}·${cat.name}" else cat.name
-                            } else null
+                            val label = billCategoryLabel(cat, catMap, simpleCategoryLabels)
                             CompactBillRow(
                                 rec = rec,
                                 cat = cat,
@@ -695,6 +808,57 @@ fun HomeScreen(
             }
         }
     }
+
+    if (showBudgetDialog) {
+        BudgetDialog(
+            current = monthlyBudget,
+            onDismiss = { showBudgetDialog = false },
+            onSave = { vm.setMonthlyBudget(it); showBudgetDialog = false }
+        )
+    }
+}
+
+/** 月度预算设置弹窗：输入 0 或留空即取消预算 */
+@Composable
+private fun BudgetDialog(
+    current: Double,
+    onDismiss: () -> Unit,
+    onSave: (Double) -> Unit
+) {
+    var text by remember { mutableStateOf(if (current > 0) current.toString() else "") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("月度预算") },
+        text = {
+            Column {
+                Text("按自然月统计当前账本的支出，账单详情中勾选「不计入预算」的账单不会占用预算。留空或填 0 可取消预算。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.outline)
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { v ->
+                        text = v.filter { it.isDigit() || it == '.' }.let { s ->
+                            s.split(".").let { parts ->
+                                if (parts.size > 2) parts[0] + "." + parts.drop(1).joinToString("")
+                                else s
+                            }
+                        }
+                    },
+                    label = { Text("每月预算金额") },
+                    prefix = { Text("¥ ") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(text.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0) }) {
+                Text("保存")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
 }
 
 fun money(v: Double): String = "¥%,.2f".format(Locale.CHINA, v)
