@@ -30,8 +30,16 @@ object CsvUtil {
     private const val SEC_ATT = "[ATTACHMENTS]"
     private const val SEC_ITEM_CAT = "[ITEM_CATEGORIES]"
     private const val SEC_ITEM = "[ITEMS]"
+    private const val SEC_ACCOUNT = "[ACCOUNTS]"
+    private const val SEC_TRANSFER = "[TRANSFERS]"
+    private const val SEC_ADJUST = "[BALANCE_ADJUSTMENTS]"
     private const val BOM = '\uFEFF'
     private val DISPLAY_FMT = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA)
+
+    private fun parseFlag(s: String?): Boolean = when (s?.trim()?.lowercase(Locale.ROOT)) {
+        "1", "true", "yes" -> true
+        else -> false
+    }
 
     /** 一条附件的备份数据：fileName 为不含路径的文件名，base64 为 JPEG 原始字节编码 */
     data class AttachmentBackup(val recordId: Long, val fileName: String, val base64: String)
@@ -49,7 +57,10 @@ object CsvUtil {
         val books: List<LedgerBook> = emptyList(),
         val attachments: List<AttachmentBackup> = emptyList(),
         val itemCategories: List<ItemCategory> = emptyList(),
-        val items: List<ItemBackup> = emptyList()
+        val items: List<ItemBackup> = emptyList(),
+        val accounts: List<AccountEntity> = emptyList(),
+        val transfers: List<TransferEntity> = emptyList(),
+        val adjustments: List<BalanceAdjustment> = emptyList()
     )
 
     data class ParseResult(
@@ -65,7 +76,10 @@ object CsvUtil {
         books: List<LedgerBook> = emptyList(),
         attachments: List<AttachmentBackup> = emptyList(),
         itemCategories: List<ItemCategory> = emptyList(),
-        items: List<ItemBackup> = emptyList()
+        items: List<ItemBackup> = emptyList(),
+        accounts: List<AccountEntity> = emptyList(),
+        transfers: List<TransferEntity> = emptyList(),
+        adjustments: List<BalanceAdjustment> = emptyList()
     ): String {
         val sb = StringBuilder()
         sb.append(MAGIC).append('\n')
@@ -88,13 +102,15 @@ object CsvUtil {
             )).append('\n')
         }
         sb.append(SEC_REC).append('\n')
-        sb.append("id,amount,type,categoryId,note,timestamp,dateDisplay,bookId,source,itemId").append('\n')
+        sb.append("id,amount,type,categoryId,note,timestamp,dateDisplay,bookId,source,itemId,tags,accountId,excludeFromStats,excludeFromBudget").append('\n')
         records.forEach { r ->
             val display = synchronized(DISPLAY_FMT) { DISPLAY_FMT.format(java.util.Date(r.timestamp)) }
             sb.append(row(
                 r.id.toString(), trimAmount(r.amount), r.type.toString(),
                 r.categoryId.toString(), r.note, r.timestamp.toString(), display,
-                r.bookId.toString(), r.source.toString(), r.itemId.toString()
+                r.bookId.toString(), r.source.toString(), r.itemId.toString(),
+                r.tags, r.accountId.toString(),
+                if (r.excludeFromStats) "1" else "0", if (r.excludeFromBudget) "1" else "0"
             )).append('\n')
         }
         // 附件段放在最后：旧版 App 解析时遇到未知 section 会停在 RECORDS，安全忽略
@@ -133,6 +149,7 @@ object CsvUtil {
                 )).append('\n')
             }
         }
+        appendAssetSections(sb, accounts, transfers, adjustments)
         return BOM + sb.toString()
     }
 
@@ -157,7 +174,10 @@ object CsvUtil {
         categories: List<Category>,
         records: List<RecordEntity>,
         books: List<LedgerBook>,
-        attachments: List<AttachmentBackup>
+        attachments: List<AttachmentBackup>,
+        accounts: List<AccountEntity> = emptyList(),
+        transfers: List<TransferEntity> = emptyList(),
+        adjustments: List<BalanceAdjustment> = emptyList()
     ): String {
         val sb = StringBuilder()
         sb.append(MAGIC).append('\n')
@@ -180,13 +200,15 @@ object CsvUtil {
             )).append('\n')
         }
         sb.append(SEC_REC).append('\n')
-        sb.append("id,amount,type,categoryId,note,timestamp,dateDisplay,bookId,source,itemId").append('\n')
+        sb.append("id,amount,type,categoryId,note,timestamp,dateDisplay,bookId,source,itemId,tags,accountId,excludeFromStats,excludeFromBudget").append('\n')
         records.forEach { r ->
             val display = synchronized(DISPLAY_FMT) { DISPLAY_FMT.format(java.util.Date(r.timestamp)) }
             sb.append(row(
                 r.id.toString(), trimAmount(r.amount), r.type.toString(),
                 r.categoryId.toString(), r.note, r.timestamp.toString(), display,
-                r.bookId.toString(), r.source.toString(), r.itemId.toString()
+                r.bookId.toString(), r.source.toString(), r.itemId.toString(),
+                r.tags, r.accountId.toString(),
+                if (r.excludeFromStats) "1" else "0", if (r.excludeFromBudget) "1" else "0"
             )).append('\n')
         }
         if (attachments.isNotEmpty()) {
@@ -196,6 +218,7 @@ object CsvUtil {
                 sb.append(row(a.recordId.toString(), a.fileName, a.base64)).append('\n')
             }
         }
+        appendAssetSections(sb, accounts, transfers, adjustments)
         return BOM + sb.toString()
     }
 
@@ -243,11 +266,52 @@ object CsvUtil {
         return BOM + sb.toString()
     }
 
+    /** 账户 / 转账 / 余额调整段：放在备份末尾，旧版 App 解析时安全忽略 */
+    private fun appendAssetSections(
+        sb: StringBuilder,
+        accounts: List<AccountEntity>,
+        transfers: List<TransferEntity>,
+        adjustments: List<BalanceAdjustment>
+    ) {
+        if (accounts.isNotEmpty()) {
+            sb.append(SEC_ACCOUNT).append('\n')
+            sb.append("id,name,type,kind,initialBalance,icon,colorHex,sortOrder,hidden,builtIn,createdAt").append('\n')
+            accounts.forEach { a ->
+                sb.append(row(
+                    a.id.toString(), a.name, a.type.toString(), a.kind.toString(),
+                    trimAmount(a.initialBalance), a.icon, a.colorHex,
+                    a.sortOrder.toString(), a.hidden.toString(), a.builtIn.toString(), a.createdAt.toString()
+                )).append('\n')
+            }
+        }
+        if (transfers.isNotEmpty()) {
+            sb.append(SEC_TRANSFER).append('\n')
+            sb.append("id,fromAccountId,toAccountId,amount,timestamp,note,bookId,createdAt").append('\n')
+            transfers.forEach { t ->
+                sb.append(row(
+                    t.id.toString(), t.fromAccountId.toString(), t.toAccountId.toString(),
+                    trimAmount(t.amount), t.timestamp.toString(), t.note,
+                    t.bookId.toString(), t.createdAt.toString()
+                )).append('\n')
+            }
+        }
+        if (adjustments.isNotEmpty()) {
+            sb.append(SEC_ADJUST).append('\n')
+            sb.append("id,accountId,delta,timestamp,note,createdAt").append('\n')
+            adjustments.forEach { a ->
+                sb.append(row(
+                    a.id.toString(), a.accountId.toString(), trimAmount(a.delta),
+                    a.timestamp.toString(), a.note, a.createdAt.toString()
+                )).append('\n')
+            }
+        }
+    }
+
     /** 把完整 CSV 文本解析成备份数据；统计解析失败的行数，便于导入后提示用户。 */
     fun parse(text: String): ParseResult {
         val content = text.removePrefix(BOM.toString())
         val rows = parseRows(content)
-        var section = 0 // 0=未知 1=账本 2=分类 3=账单 4=附件 5=物品分类 6=物品
+        var section = 0 // 0=未知 1=账本 2=分类 3=账单 4=附件 5=物品分类 6=物品 7=账户 8=转账 9=余额调整
         var catErrors = 0
         var recErrors = 0
         var attErrors = 0
@@ -258,6 +322,9 @@ object CsvUtil {
         val atts = mutableListOf<AttachmentBackup>()
         val itemCats = mutableListOf<ItemCategory>()
         val items = mutableListOf<ItemBackup>()
+        val accounts = mutableListOf<AccountEntity>()
+        val transfers = mutableListOf<TransferEntity>()
+        val adjustments = mutableListOf<BalanceAdjustment>()
 
         for (cells in rows) {
             if (cells.isEmpty()) continue
@@ -273,6 +340,9 @@ object CsvUtil {
                 first.equals(SEC_ATT, ignoreCase = true) -> { section = 4; continue }
                 first.equals(SEC_ITEM_CAT, ignoreCase = true) -> { section = 5; continue }
                 first.equals(SEC_ITEM, ignoreCase = true) -> { section = 6; continue }
+                first.equals(SEC_ACCOUNT, ignoreCase = true) -> { section = 7; continue }
+                first.equals(SEC_TRANSFER, ignoreCase = true) -> { section = 8; continue }
+                first.equals(SEC_ADJUST, ignoreCase = true) -> { section = 9; continue }
                 section == 0 -> continue
             }
             if (first.equals("id", ignoreCase = true) ||
@@ -285,10 +355,13 @@ object CsvUtil {
                 4 -> parseAttachment(cells)?.let { atts.add(it) } ?: attErrors++
                 5 -> parseItemCategory(cells)?.let { itemCats.add(it) } ?: itemErrors++
                 6 -> parseItem(cells)?.let { items.add(it) } ?: itemErrors++
+                7 -> parseAccount(cells)?.let { accounts.add(it) }
+                8 -> parseTransfer(cells)?.let { transfers.add(it) }
+                9 -> parseAdjustment(cells)?.let { adjustments.add(it) }
             }
         }
         return ParseResult(
-            BackupData(cats, recs, books, atts, itemCats, items),
+            BackupData(cats, recs, books, atts, itemCats, items, accounts, transfers, adjustments),
             catErrors, recErrors, attErrors
         )
     }
@@ -346,7 +419,60 @@ object CsvUtil {
                 timestamp = timestamp,
                 bookId = c.getOrNull(7)?.trim()?.toLongOrNull() ?: DEFAULT_BOOK_ID,
                 source = c.getOrNull(8)?.trim()?.toIntOrNull() ?: RecordSource.MANUAL,
-                itemId = c.getOrNull(9)?.trim()?.toLongOrNull() ?: 0L
+                itemId = c.getOrNull(9)?.trim()?.toLongOrNull() ?: 0L,
+                tags = c.getOrNull(10)?.trim().orEmpty(),
+                accountId = c.getOrNull(11)?.trim()?.toLongOrNull() ?: 0L,
+                excludeFromStats = parseFlag(c.getOrNull(12)),
+                excludeFromBudget = parseFlag(c.getOrNull(13))
+            )
+        }.getOrNull()
+    }
+
+    private fun parseAccount(c: List<String>): AccountEntity? {
+        if (c.size < 8) return null
+        return runCatching {
+            AccountEntity(
+                id = c[0].trim().toLongOrNull() ?: 0L,
+                name = c[1].trim().ifEmpty { return null },
+                type = c[2].trim().toIntOrNull() ?: AccountType.CASH,
+                kind = c[3].trim().toIntOrNull() ?: 0,
+                initialBalance = c[4].trim().toDoubleOrNull() ?: 0.0,
+                icon = c.getOrNull(5)?.trim().orEmpty(),
+                colorHex = c.getOrNull(6)?.trim().orEmpty(),
+                sortOrder = c[7].trim().toIntOrNull() ?: 0,
+                hidden = c.getOrNull(8)?.trim()?.equals("true", ignoreCase = true) ?: false,
+                builtIn = c.getOrNull(9)?.trim()?.equals("true", ignoreCase = true) ?: false,
+                createdAt = c.getOrNull(10)?.trim()?.toLongOrNull() ?: System.currentTimeMillis()
+            )
+        }.getOrNull()
+    }
+
+    private fun parseTransfer(c: List<String>): TransferEntity? {
+        if (c.size < 5) return null
+        return runCatching {
+            TransferEntity(
+                id = c[0].trim().toLongOrNull() ?: 0L,
+                fromAccountId = c[1].trim().toLongOrNull() ?: return null,
+                toAccountId = c[2].trim().toLongOrNull() ?: return null,
+                amount = c[3].trim().toDoubleOrNull() ?: return null,
+                timestamp = c[4].trim().toLongOrNull() ?: return null,
+                note = c.getOrNull(5)?.trim().orEmpty(),
+                bookId = c.getOrNull(6)?.trim()?.toLongOrNull() ?: DEFAULT_BOOK_ID,
+                createdAt = c.getOrNull(7)?.trim()?.toLongOrNull() ?: System.currentTimeMillis()
+            )
+        }.getOrNull()
+    }
+
+    private fun parseAdjustment(c: List<String>): BalanceAdjustment? {
+        if (c.size < 4) return null
+        return runCatching {
+            BalanceAdjustment(
+                id = c[0].trim().toLongOrNull() ?: 0L,
+                accountId = c[1].trim().toLongOrNull() ?: return null,
+                delta = c[2].trim().toDoubleOrNull() ?: return null,
+                timestamp = c[3].trim().toLongOrNull() ?: return null,
+                note = c.getOrNull(4)?.trim().orEmpty(),
+                createdAt = c.getOrNull(5)?.trim()?.toLongOrNull() ?: System.currentTimeMillis()
             )
         }.getOrNull()
     }

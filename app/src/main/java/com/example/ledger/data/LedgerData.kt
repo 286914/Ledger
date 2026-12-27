@@ -41,6 +41,172 @@ data class LedgerBook(
     val sortOrder: Int = 0
 )
 
+/**
+ * 账户类型：0=现金 1=银行卡 2=支付宝 3=微信 4=信用卡 5=花呗 6=投资理财 7=其他 8=白条。
+ * 注意：类型只是「分类标签」，是否需还款由 [AccountEntity.kind] 显式决定；
+ * 这里的是否负债仅用于新建 / 导入时的默认建议，用户可随时手动切换。
+ */
+object AccountType {
+    const val CASH = 0
+    const val BANK = 1
+    const val ALIPAY = 2
+    const val WECHAT = 3
+    const val CREDIT_CARD = 4
+    const val HUABEI = 5          // 兼容旧数据：原 5=花呗/白条，现拆分为花呗(5)与白条(8)
+    const val INVESTMENT = 6
+    const val OTHER = 7
+    const val BAITIAO = 8
+    const val CREDIT_PRODUCT = HUABEI  // 旧常量别名
+
+    val ALL = listOf(
+        CASH, BANK, ALIPAY,
+        WECHAT, CREDIT_CARD, HUABEI,
+        BAITIAO, INVESTMENT, OTHER
+    )
+
+    /** 默认建议为负债的类型（信用卡、花呗、白条）；实际以账户 kind 为准 */
+    fun isLiability(type: Int): Boolean =
+        type == CREDIT_CARD || type == HUABEI || type == BAITIAO
+
+    fun kindOf(type: Int): Int = if (isLiability(type)) 1 else 0
+
+    fun label(type: Int): String = when (type) {
+        CASH -> "现金"
+        BANK -> "银行卡"
+        ALIPAY -> "支付宝"
+        WECHAT -> "微信"
+        CREDIT_CARD -> "信用卡"
+        HUABEI -> "花呗"
+        BAITIAO -> "白条"
+        INVESTMENT -> "投资理财"
+        OTHER -> "其他"
+        else -> "其他"
+    }
+
+    fun icon(type: Int): String = when (type) {
+        CASH -> "💵"
+        BANK -> "🏦"
+        ALIPAY -> "🅰️"
+        WECHAT -> "💬"
+        CREDIT_CARD -> "💳"
+        HUABEI -> "🌸"
+        BAITIAO -> "🧾"
+        INVESTMENT -> "📈"
+        else -> "👛"
+    }
+
+    /** 按账户名推断类型（导入外部账单时用） */
+    fun guess(name: String): Int = when {
+        name.contains("信用") || name.contains("贷记卡") -> CREDIT_CARD
+        name.contains("花呗") -> HUABEI
+        name.contains("白条") || name.contains("京东") || name.contains("金条") -> BAITIAO
+        name.contains("借呗") || name.contains("借款") || name.contains("贷款") ||
+            name.contains("分期") || name.contains("还款") -> OTHER
+        name.contains("支付宝") || name.contains("余额宝") -> ALIPAY
+        name.contains("微信") || name.contains("零钱") -> WECHAT
+        name.contains("现金") || name.contains("钱包") -> CASH
+        name.contains("银行") || name.contains("储蓄卡") || name.contains("借记卡") ||
+            name.contains("银行卡") || name.contains("卡") -> BANK
+        name.contains("基金") || name.contains("理财") || name.contains("证券") || name.contains("股票") -> INVESTMENT
+        else -> OTHER
+    }
+
+    /** 按账户名推断是否需还款（负债）：任意类型的账户都可能是需还款账户 */
+    fun guessKind(name: String): Int =
+        if (isLiability(guess(name)) ||
+            name.contains("借呗") || name.contains("借款") || name.contains("贷款") ||
+            name.contains("分期") || name.contains("还款") || name.contains("欠款") ||
+            name.contains("负债")
+        ) 1 else 0
+
+    fun colorHex(type: Int): String = when (type) {
+        CASH -> "#66BB6A"
+        BANK -> "#42A5F5"
+        ALIPAY -> "#29B6F6"
+        WECHAT -> "#4CAF50"
+        CREDIT_CARD -> "#EC407A"
+        HUABEI -> "#29B6F6"
+        BAITIAO -> "#EF5350"
+        INVESTMENT -> "#FFA726"
+        else -> "#9E9E9E"
+    }
+}
+
+/** 资金 / 负债账户（v12）。signed 余额：资产为正、负债为负；初始欠款按 kind=1 存为负值。 */
+@Entity(
+    tableName = "accounts",
+    indices = [Index(value = ["sortOrder"], name = "index_accounts_sortOrder")]
+)
+data class AccountEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val type: Int = AccountType.CASH,
+    val kind: Int = 0,                      // 0=资产 1=负债
+    val initialBalance: Double = 0.0,       // 资产账户=初始余额；负债账户=初始欠款额（非负）
+    val icon: String = "",                  // emoji，空时按类型取默认
+    val colorHex: String = "",              // 空时按类型取默认
+    val sortOrder: Int = 0,
+    @ColumnInfo(defaultValue = "0") val hidden: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val builtIn: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
+) {
+    /** 账户显示图标与颜色 */
+    val displayIcon: String get() = icon.ifBlank { AccountType.icon(type) }
+    val displayColor: String get() = colorHex.ifBlank { AccountType.colorHex(type) }
+    /** 带符号的初始余额：负债账户取负 */
+    val signedInitial: Double get() = if (kind == 1) -kotlin.math.abs(initialBalance) else initialBalance
+}
+
+/** 账户间转账（v12）：不计入收支统计，只改变两个账户余额 */
+@Entity(
+    tableName = "transfers",
+    indices = [Index(value = ["timestamp"], name = "index_transfers_timestamp")]
+)
+data class TransferEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val fromAccountId: Long,
+    val toAccountId: Long,
+    val amount: Double,
+    val timestamp: Long = System.currentTimeMillis(),
+    val note: String = "",
+    val bookId: Long = DEFAULT_BOOK_ID,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+/** 账户余额调整（v12）：delta 为带符号余额增量，用于校正账实差异 */
+@Entity(
+    tableName = "balance_adjustments",
+    indices = [Index(value = ["accountId"], name = "index_balance_adjustments_accountId")]
+)
+data class BalanceAdjustment(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val accountId: Long,
+    val delta: Double,
+    val timestamp: Long = System.currentTimeMillis(),
+    val note: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+/** 新库 / 升级时播种的默认账户（固定 id 1..5） */
+val DEFAULT_ACCOUNTS = listOf(
+    AccountEntity(1, "现金", AccountType.CASH, 0, 0.0, sortOrder = 0, builtIn = true),
+    AccountEntity(2, "银行卡", AccountType.BANK, 0, 0.0, sortOrder = 1, builtIn = true),
+    AccountEntity(3, "支付宝", AccountType.ALIPAY, 0, 0.0, sortOrder = 2, builtIn = true),
+    AccountEntity(4, "微信", AccountType.WECHAT, 0, 0.0, sortOrder = 3, builtIn = true),
+    AccountEntity(5, "信用卡", AccountType.CREDIT_CARD, 1, 0.0, sortOrder = 4, builtIn = true)
+)
+
+private fun seedDefaultAccounts(db: SupportSQLiteDatabase) {
+    if (db.query("SELECT COUNT(*) FROM `accounts`").use { c -> c.moveToFirst(); c.getInt(0) } > 0) return
+    DEFAULT_ACCOUNTS.forEach { a ->
+        db.execSQL(
+            "INSERT INTO `accounts`(`id`,`name`,`type`,`kind`,`initialBalance`,`icon`,`colorHex`,`sortOrder`,`hidden`,`builtIn`,`createdAt`) " +
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            arrayOf<Any?>(a.id, a.name, a.type, a.kind, a.initialBalance, a.icon, a.colorHex, a.sortOrder, 0, 1, a.createdAt)
+        )
+    }
+}
+
 @Entity(tableName = "categories")
 data class Category(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -78,7 +244,10 @@ data class RecordEntity(
     val source: Int = RecordSource.MANUAL,  // 记账方式
     val importBatchId: Long = 0L,          // 0=非导入；>0 对应 import_batches.id
     @ColumnInfo(defaultValue = "0") val itemId: Long = 0L,  // v8：关联物品 id（0=无），与 ItemEntity.recordId 双向对应
-    @ColumnInfo(defaultValue = "''") val tags: String = ""   // v11：账单标签（英文逗号分隔，标签名不含逗号）
+    @ColumnInfo(defaultValue = "''") val tags: String = "",  // v11：账单标签（英文逗号分隔，标签名不含逗号）
+    @ColumnInfo(defaultValue = "0") val accountId: Long = 0L, // v12：收支账户 id（0=未指定，历史账单保持 0）
+    @ColumnInfo(defaultValue = "0") val excludeFromStats: Boolean = false,   // v13：不计入收支统计（仍影响账户余额）
+    @ColumnInfo(defaultValue = "0") val excludeFromBudget: Boolean = false   // v13：不计入月度预算
 )
 
 /** 逗号分隔的标签字符串拆分：兼容空串与连续逗号 */
@@ -123,6 +292,7 @@ data class RecurringRule(
     val note: String = "",
     val tags: String = "",
     val bookId: Long = DEFAULT_BOOK_ID,
+    @ColumnInfo(defaultValue = "0") val accountId: Long = 0L, // v12：生成账单时使用的收支账户
     val intervalUnit: Int = RecurringUnit.MONTH,
     val intervalValue: Int = 1,
     val startDate: Long = System.currentTimeMillis(),
@@ -384,6 +554,15 @@ interface LedgerDao {
     @Delete suspend fun deleteRecord(r: RecordEntity)
     @Delete suspend fun deleteRecords(list: List<RecordEntity>)
 
+    @Query("UPDATE records SET excludeFromStats = :value WHERE id = :id")
+    suspend fun setRecordExcludeFromStats(id: Long, value: Boolean)
+    @Query("UPDATE records SET excludeFromBudget = :value WHERE id = :id")
+    suspend fun setRecordExcludeFromBudget(id: Long, value: Boolean)
+    @Query("UPDATE records SET excludeFromStats = :value WHERE id IN (:ids)")
+    suspend fun setRecordsExcludeFromStats(ids: List<Long>, value: Boolean)
+    @Query("UPDATE records SET excludeFromBudget = :value WHERE id IN (:ids)")
+    suspend fun setRecordsExcludeFromBudget(ids: List<Long>, value: Boolean)
+
     @Query("SELECT COUNT(*) FROM records WHERE categoryId = :id")
     suspend fun countRecordsInCategory(id: Long): Int
 
@@ -515,6 +694,46 @@ interface LedgerDao {
     @Update suspend fun updateRecurringRule(r: RecurringRule)
     @Update suspend fun updateRecurringRules(list: List<RecurringRule>)
     @Delete suspend fun deleteRecurringRule(r: RecurringRule)
+
+    // ---- 账户 / 转账 / 余额调整（v12） ----
+    @Query("SELECT * FROM accounts ORDER BY sortOrder, id")
+    fun accounts(): Flow<List<AccountEntity>>
+
+    @Query("SELECT * FROM accounts ORDER BY sortOrder, id")
+    suspend fun allAccountsOnce(): List<AccountEntity>
+
+    @Query("SELECT * FROM accounts WHERE id = :id")
+    suspend fun accountById(id: Long): AccountEntity?
+
+    @Insert suspend fun addAccount(a: AccountEntity): Long
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insertAccounts(list: List<AccountEntity>)
+    @Update suspend fun updateAccount(a: AccountEntity)
+    @Update suspend fun updateAccounts(list: List<AccountEntity>)
+    @Delete suspend fun deleteAccount(a: AccountEntity)
+
+    @Query("SELECT * FROM transfers ORDER BY timestamp DESC, id DESC")
+    fun transfers(): Flow<List<TransferEntity>>
+
+    @Query("SELECT * FROM transfers ORDER BY timestamp DESC, id DESC")
+    suspend fun allTransfersOnce(): List<TransferEntity>
+
+    @Insert suspend fun addTransfer(t: TransferEntity): Long
+    @Delete suspend fun deleteTransfer(t: TransferEntity)
+    @Query("DELETE FROM transfers WHERE fromAccountId = :id OR toAccountId = :id")
+    suspend fun deleteTransfersOf(id: Long)
+    @Query("DELETE FROM transfers") suspend fun clearTransfers()
+
+    @Query("SELECT * FROM balance_adjustments ORDER BY timestamp DESC, id DESC")
+    fun balanceAdjustments(): Flow<List<BalanceAdjustment>>
+
+    @Query("SELECT * FROM balance_adjustments ORDER BY timestamp DESC, id DESC")
+    suspend fun allBalanceAdjustmentsOnce(): List<BalanceAdjustment>
+
+    @Insert suspend fun addBalanceAdjustment(a: BalanceAdjustment): Long
+    @Delete suspend fun deleteBalanceAdjustment(a: BalanceAdjustment)
+    @Query("DELETE FROM balance_adjustments WHERE accountId = :id")
+    suspend fun deleteAdjustmentsOf(id: Long)
+    @Query("DELETE FROM balance_adjustments") suspend fun clearBalanceAdjustments()
 }
 
 val DEFAULT_CATEGORIES = listOf(
@@ -822,10 +1041,56 @@ val MIGRATION_5_6 = object : Migration(5, 6) {
     }
 }
 
+/**
+ * v11 -> v12：账单增加 accountId（0=未指定，历史账单不改动），
+ * 新增账户、转账、余额调整三张表并播种默认账户。
+ * 默认值字面量必须与 @ColumnInfo(defaultValue) 严格一致（0）。
+ */
+val MIGRATION_11_12 = object : Migration(11, 12) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `records` ADD COLUMN `accountId` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `recurring_rules` ADD COLUMN `accountId` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `accounts` (" +
+                "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`name` TEXT NOT NULL, `type` INTEGER NOT NULL, `kind` INTEGER NOT NULL, " +
+                "`initialBalance` REAL NOT NULL, `icon` TEXT NOT NULL, `colorHex` TEXT NOT NULL, " +
+                "`sortOrder` INTEGER NOT NULL, `hidden` INTEGER NOT NULL DEFAULT 0, " +
+                "`builtIn` INTEGER NOT NULL DEFAULT 0, `createdAt` INTEGER NOT NULL)"
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_accounts_sortOrder` ON `accounts` (`sortOrder`)")
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `transfers` (" +
+                "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`fromAccountId` INTEGER NOT NULL, `toAccountId` INTEGER NOT NULL, " +
+                "`amount` REAL NOT NULL, `timestamp` INTEGER NOT NULL, `note` TEXT NOT NULL, " +
+                "`bookId` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL)"
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_transfers_timestamp` ON `transfers` (`timestamp`)")
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `balance_adjustments` (" +
+                "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`accountId` INTEGER NOT NULL, `delta` REAL NOT NULL, `timestamp` INTEGER NOT NULL, " +
+                "`note` TEXT NOT NULL, `createdAt` INTEGER NOT NULL)"
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_balance_adjustments_accountId` ON `balance_adjustments` (`accountId`)")
+        seedDefaultAccounts(db)
+    }
+}
+
+/** v13：账单统计排除标记（不计入收支 / 不计入预算），从 SharedPreferences 迁移由 ViewModel 启动时完成 */
+val MIGRATION_12_13 = object : Migration(12, 13) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `records` ADD COLUMN `excludeFromStats` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `records` ADD COLUMN `excludeFromBudget` INTEGER NOT NULL DEFAULT 0")
+    }
+}
+
 @Database(
     entities = [LedgerBook::class, Category::class, RecordEntity::class, Attachment::class, ImportBatch::class,
-        ItemCategory::class, ItemEntity::class, RecurringRule::class],
-    version = 11,
+        ItemCategory::class, ItemEntity::class, RecurringRule::class,
+        AccountEntity::class, TransferEntity::class, BalanceAdjustment::class],
+    version = 13,
     exportSchema = false
 )
 abstract class LedgerDatabase : RoomDatabase() {
@@ -836,7 +1101,8 @@ abstract class LedgerDatabase : RoomDatabase() {
         fun get(ctx: Context): LedgerDatabase = instance ?: synchronized(this) {
             Room.databaseBuilder(ctx.applicationContext, LedgerDatabase::class.java, "ledger.db")
                 .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
-                    MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
+                    MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
+                    MIGRATION_11_12, MIGRATION_12_13)
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) {
                         super.onCreate(db)
@@ -853,6 +1119,7 @@ abstract class LedgerDatabase : RoomDatabase() {
                         }
                         seedDefaultSubcategories(db)
                         seedDefaultItemCategories(db)
+                        seedDefaultAccounts(db)
                     }
 
                     override fun onOpen(db: SupportSQLiteDatabase) {

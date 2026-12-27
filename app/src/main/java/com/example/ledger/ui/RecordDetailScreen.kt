@@ -45,6 +45,7 @@ fun RecordDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
     val cats by vm.categories.collectAsState()
     val allRecords by vm.allRecords.collectAsState()
     val books by vm.books.collectAsState()
+    val accounts by vm.accounts.collectAsState()
     val allItems by vm.allItems.collectAsState()
     // 缓存 flow 实例：attachmentsFor() 每次会 stateIn 新建 StateFlow，若直接内联调用，
     // 重组时 collectAsState 会重新订阅一个初始为空的 flow，导致附件图片先消失再出现（抽动）。
@@ -78,9 +79,11 @@ fun RecordDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
     var showRefund by remember { mutableStateOf(false) }
     var refundAmount by remember { mutableStateOf("") }
     var zoomBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
-    var noExpense by remember { mutableStateOf(prefs.getBoolean("${id}_noExpense", false)) }
-    var noBudget by remember { mutableStateOf(prefs.getBoolean("${id}_noBudget", false)) }
+    // 两个排除开关直接持久化在账单表，统计/预算/备份全链路一致
+    val noExpense = rec.excludeFromStats
+    val noBudget = rec.excludeFromBudget
     var showTagPicker by remember { mutableStateOf(false) }
+    var showAccountPicker by remember { mutableStateOf(false) }
     val tagHistory by vm.tagHistory.collectAsState()
     val pickAttachment = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { u ->
         if (u != null) scope.launch { vm.saveImageToAttachments(u)?.let { p -> vm.addDbAttachment(id, p) } }
@@ -188,6 +191,9 @@ fun RecordDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
                             }
                         }
                     }
+                    DetailRow("收支账户", accountLabel(accounts, rec.accountId)) {
+                        showAccountPicker = true
+                    }
                     DetailRow("附件", if (attachments.isEmpty()) "点击添加" else "${attachments.size} 张") {
                         pickAttachment.launch("image/*")
                     }
@@ -213,12 +219,17 @@ fun RecordDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(0.12f))
                     SwitchRow("不计入收支", noExpense) {
-                        noExpense = it; prefs.edit().putBoolean("${id}_noExpense", it).apply()
+                        vm.setRecordExcludeFromStats(id, it)
                     }
                     SwitchRow("不计入预算", noBudget) {
-                        noBudget = it; prefs.edit().putBoolean("${id}_noBudget", it).apply()
-                        vm.notifyBudgetChanged()
+                        vm.setRecordExcludeFromBudget(id, it)
                     }
+                    Text(
+                        "开启「不计入收支」后，该账单不参与首页收支、统计、日历、分类明细与预算；仍会正常计入收支账户余额。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                    )
                 }
             }
 
@@ -285,7 +296,8 @@ fun RecordDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
                         vm.addRecord(
                             if (rec.type == 0) 1 else 0, rec.categoryId, v,
                             "退款：${rec.note}", System.currentTimeMillis(),
-                            bookId = rec.bookId, source = RecordSource.MANUAL, imageUri = null
+                            bookId = rec.bookId, source = RecordSource.MANUAL, imageUri = null,
+                            accountId = rec.accountId
                         )
                         showRefund = false; nav.popBackStack()
                     }
@@ -306,6 +318,16 @@ fun RecordDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
                 showTagPicker = false
             },
             onDismiss = { showTagPicker = false }
+        )
+    }
+
+    if (showAccountPicker) {
+        AccountPickerDialog(
+            selectedId = rec.accountId,
+            accounts = accounts,
+            onSelect = { vm.updateRecord(rec.copy(accountId = it)); showAccountPicker = false },
+            onManage = { showAccountPicker = false; nav.navigate("assets") },
+            onDismiss = { showAccountPicker = false }
         )
     }
 

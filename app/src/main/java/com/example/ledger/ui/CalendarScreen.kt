@@ -58,7 +58,7 @@ private fun plainMoney(v: Double): String = "%,.2f".format(Locale.CHINA, v)
 private fun summariesFor(records: List<RecordEntity>, ym: YearMonth, zone: ZoneId): Map<LocalDate, DaySummary> {
     val start = ym.atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
     val end = ym.plusMonths(1).atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
-    return records.filter { it.timestamp >= start && it.timestamp < end }
+    return records.filter { it.timestamp >= start && it.timestamp < end && !it.excludeFromStats }
         .groupBy { java.time.Instant.ofEpochMilli(it.timestamp).atZone(zone).toLocalDate() }
         .mapValues { (_, items) ->
             DaySummary(
@@ -90,6 +90,7 @@ fun CalendarScreen(vm: AppViewModel, nav: NavHostController) {
     val summaries by vm.calendarDaySummaries.collectAsState()
     val records by vm.records.collectAsState()
     val catMap by vm.categoryMap.collectAsState()
+    val accounts by vm.accounts.collectAsState()
     val simpleCategoryLabels by vm.simpleCategoryLabels.collectAsState()
     val showLunar by vm.showCalendarLunar.collectAsState()
     val zone = remember { ZoneId.systemDefault() }
@@ -216,8 +217,8 @@ fun CalendarScreen(vm: AppViewModel, nav: NavHostController) {
         records.filter { it.timestamp >= start && it.timestamp < end }
             .sortedByDescending { it.timestamp }
     }
-    val dayExpense = dayRecs.filter { it.type == 0 }.sumOf { it.amount }
-    val dayIncome = dayRecs.filter { it.type == 1 }.sumOf { it.amount }
+    val dayExpense = dayRecs.filter { it.type == 0 && !it.excludeFromStats }.sumOf { it.amount }
+    val dayIncome = dayRecs.filter { it.type == 1 && !it.excludeFromStats }.sumOf { it.amount }
 
     Scaffold(containerColor = androidx.compose.ui.graphics.Color.Transparent, topBar = {
         TopAppBar(
@@ -438,6 +439,7 @@ fun CalendarScreen(vm: AppViewModel, nav: NavHostController) {
                                 CompactBillRow(
                                     rec = rec,
                                     cat = cat,
+                                    accountLabel = accountShortLabel(accounts, rec.accountId),
                                     label = label,
                                     onClick = { nav.navigate("recordDetail/${rec.id}") },
                                     larger = true

@@ -299,6 +299,7 @@ fun LedgerApp(vm: AppViewModel = viewModel()) {
                     )
                 }
                 composable("settings") { SettingsScreen(vm, nav, themeMode) }
+                composable("assets") { AssetScreen(vm, nav) }
                 composable("moreSettings") { MoreSettingsScreen(vm, nav) }
                 composable("appLockSettings") { AppLockSettingsScreen(vm, nav) }
                 composable("themeSettings") { ThemeSettingsScreen(nav, themeMode, onThemeChange = { setTheme(it) }) }
@@ -502,7 +503,7 @@ private fun BottomBar(nav: NavHostController, showLabels: Boolean = true) {
         Triple("calendar", Icons.Filled.CalendarMonth, "日历"),
         Triple("items", Icons.Filled.Inventory2, "记物"),
         Triple("stats", Icons.Filled.PieChart, "统计"),
-        Triple("settings", Icons.Filled.Settings, "设置")
+        Triple("settings", Icons.Filled.Person, "我的")
     )
     val barHeight = if (showLabels) MainBottomBarHeight else MainBottomBarHeightNoLabels
     Row(
@@ -561,6 +562,7 @@ fun HomeScreen(
 ) {
     val recs by vm.records.collectAsState()
     val catMap by vm.categoryMap.collectAsState()
+    val accounts by vm.accounts.collectAsState()
     val stats by vm.currentMonthStats.collectAsState()
     val currentBook by vm.currentBook.collectAsState()
     val books by vm.books.collectAsState()
@@ -779,6 +781,7 @@ fun HomeScreen(
                             CompactBillRow(
                                 rec = rec,
                                 cat = cat,
+                                accountLabel = accountShortLabel(accounts, rec.accountId),
                                 label = label,
                                 selected = selected.contains(rec.id),
                                 selectMode = selectMode,
@@ -831,7 +834,7 @@ private fun BudgetDialog(
         title = { Text("月度预算") },
         text = {
             Column {
-                Text("按自然月统计当前账本的支出，账单详情中勾选「不计入预算」的账单不会占用预算。留空或填 0 可取消预算。",
+                Text("按自然月统计当前账本的支出；账单详情中勾选「不计入预算」或「不计入收支」的账单都不会占用预算。留空或填 0 可取消预算。",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.outline)
                 Spacer(Modifier.height(12.dp))

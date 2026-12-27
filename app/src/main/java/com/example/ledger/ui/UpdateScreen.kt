@@ -110,7 +110,7 @@ fun UpdateScreen(nav: NavHostController) {
                         Text("v$currentName", style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                     }
-                    Text("版本号 $currentCode · 更新来源：GitHub 286914/Ledger",
+                    Text("版本号 $currentCode · 更新来源：${release?.source ?: "Gitee / GitHub"} 双源自动选优",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.outline)
                     HorizontalDivider(Modifier.padding(vertical = 4.dp))
@@ -186,7 +186,7 @@ fun UpdateScreen(nav: NavHostController) {
                         }
                         HorizontalDivider()
                         Text("本次更新内容", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                        val body = r.body.ifBlank { "作者未提供更新说明，可点击查看 GitHub 发布页。" }
+                        val body = r.body.ifBlank { "作者未提供更新说明，可点击查看 ${r.source} 发布页。" }
                         body.lines().map { it.trim() }.filter { it.isNotEmpty() }.forEach { raw ->
                             val line = raw.removePrefix("- ").removePrefix("* ").removePrefix("#").trim()
                             if (line.isNotBlank()) {
@@ -198,7 +198,7 @@ fun UpdateScreen(nav: NavHostController) {
                             }
                         }
                         Text(
-                            "在 GitHub 查看发布页",
+                            "在 ${r.source} 查看发布页",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.clickable {

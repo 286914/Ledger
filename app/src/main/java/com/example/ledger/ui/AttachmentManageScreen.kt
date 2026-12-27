@@ -1,6 +1,5 @@
 package com.example.ledger.ui
 
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -160,7 +159,7 @@ fun AttachmentManageScreen(vm: AppViewModel, nav: NavHostController) {
             onDismiss = { preview = null },
             onDelete = { preview = null; pendingDelete = info },
             onZoom = {
-                zoomBitmap = runCatching { BitmapFactory.decodeFile(info.path) }.getOrNull()
+                zoomBitmap = com.example.ledger.data.ImageStorage.loadThumbnail(info.path, 1600)
             },
             onOpenOwner = {
                 if (info.ownerId != 0L) {
@@ -235,7 +234,7 @@ private fun StatCell(label: String, value: String) {
 @Composable
 private fun ImageTile(info: AttachmentFileInfo, onClick: () -> Unit, onDelete: () -> Unit) {
     val bmp = remember(info.path) {
-        runCatching { BitmapFactory.decodeFile(info.path) }.getOrNull()
+        com.example.ledger.data.ImageStorage.loadThumbnail(info.path, 400)
     }
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -307,7 +306,7 @@ private fun ImagePreviewDialog(
     onOpenOwner: () -> Unit
 ) {
     val bmp = remember(info.path) {
-        runCatching { BitmapFactory.decodeFile(info.path) }.getOrNull()
+        com.example.ledger.data.ImageStorage.loadThumbnail(info.path, 900)
     }
     Dialog(onDismissRequest = onDismiss) {
         Surface(

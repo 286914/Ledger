@@ -123,6 +123,8 @@ fun CompactBillRow(
     larger: Boolean = false,
     /** 是否在第二行显示具体时间（HH:mm），由设置里的「明细显示账单时间」开关控制 */
     showTime: Boolean = false,
+    /** 收支账户短标签（如「💵现金」），为空则不显示 */
+    accountLabel: String = "",
     modifier: Modifier = Modifier
 ) {
     val clickable = Modifier.combinedClickable(
@@ -203,7 +205,13 @@ fun CompactBillRow(
                 java.text.SimpleDateFormat("HH:mm", java.util.Locale.CHINA)
                     .format(java.util.Date(rec.timestamp))
             } else ""
-            val subText = listOf(timeText, rec.note.trim())
+            val excludeLabel = when {
+                rec.excludeFromStats && rec.excludeFromBudget -> "不计收支·预算"
+                rec.excludeFromStats -> "不计收支"
+                rec.excludeFromBudget -> "不计预算"
+                else -> ""
+            }
+            val subText = listOf(timeText, rec.note.trim(), accountLabel, excludeLabel)
                 .filter { it.isNotEmpty() }
                 .joinToString(" · ")
             if (subText.isNotEmpty()) {

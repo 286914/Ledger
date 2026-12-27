@@ -155,14 +155,15 @@ fun NoteEditRow(
     }
 
     Row(
-        modifier.fillMaxWidth().padding(vertical = 6.dp),
+        modifier.fillMaxWidth().padding(vertical = 8.dp)
+            .then(if (editing) Modifier else Modifier.clickable { editing = true }),
         verticalAlignment = Alignment.Top
     ) {
-        // 标签固定宽度，严禁用 weight——否则文字多时被挤成竖排
+        // 标签固定宽度 64.dp（与 TagEditRow 一致），严禁用 weight——否则文字多时被挤成竖排
         Text(
             "备注", style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.outline,
-            modifier = Modifier.width(52.dp).padding(top = 4.dp)
+            modifier = Modifier.width(64.dp).padding(top = 4.dp)
         )
         if (editing) {
             BasicTextField(
@@ -175,6 +176,7 @@ fun NoteEditRow(
                 keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                 modifier = Modifier
                     .weight(1f)
+                    .padding(top = 4.dp)
                     .focusRequester(focusRequester)
                     .onFocusChanged { focused ->
                         if (focused.isFocused) focusedOnce = true
@@ -199,7 +201,6 @@ fun NoteEditRow(
                 softWrap = true,   // 全部文字换行显示，不截断
                 modifier = Modifier
                     .weight(1f)
-                    .clickable { editing = true }
                     .padding(top = 4.dp)
             )
         }

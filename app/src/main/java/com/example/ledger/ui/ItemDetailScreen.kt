@@ -156,13 +156,16 @@ fun ItemDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
                         leadingContent = {
                             if (cur.imagePath.isNotBlank() && File(cur.imagePath).exists()) {
                                 val bmp = remember(cur.imagePath) {
-                                    runCatching { BitmapFactory.decodeFile(cur.imagePath) }.getOrNull()
+                                    com.example.ledger.data.ImageStorage.loadThumbnail(cur.imagePath, 200)
                                 }
                                 if (bmp != null) {
                                     Image(bmp.asImageBitmap(), null,
                                         Modifier.size(46.dp).clip(RoundedCornerShape(8.dp))
                                             .padding(end = 8.dp)
-                                            .clickable { zoomBitmap = bmp },
+                                            .clickable {
+                                                zoomBitmap = com.example.ledger.data.ImageStorage
+                                                    .loadThumbnail(cur.imagePath, 1600)
+                                            },
                                         contentScale = ContentScale.Crop)
                                 }
                             }
@@ -490,7 +493,9 @@ private fun DetailEditableRow(
 
     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
         if (leadingImage.isNotBlank() && File(leadingImage).exists()) {
-            val bmp = remember(leadingImage) { runCatching { BitmapFactory.decodeFile(leadingImage) }.getOrNull() }
+            val bmp = remember(leadingImage) {
+                com.example.ledger.data.ImageStorage.loadThumbnail(leadingImage, 600)
+            }
             if (bmp != null) {
                 Image(bmp.asImageBitmap(), null,
                     Modifier.size(46.dp).clip(RoundedCornerShape(8.dp)).padding(end = 8.dp)

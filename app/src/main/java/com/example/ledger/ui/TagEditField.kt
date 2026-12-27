@@ -38,17 +38,19 @@ fun TagEditRow(
             .fillMaxWidth()
             .clickable { showDialog = true }
             .padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
+        verticalAlignment = Alignment.Top
     ) {
-        Text("标签", Modifier.width(64.dp), style = MaterialTheme.typography.bodyMedium,
+        Text("标签", Modifier.width(64.dp).padding(top = 4.dp),
+            style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.outline)
         if (selected.isEmpty()) {
             Text("点击添加标签", style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.outline, modifier = Modifier.weight(1f))
+                color = MaterialTheme.colorScheme.outline,
+                modifier = Modifier.weight(1f).padding(top = 4.dp))
         } else {
             @OptIn(ExperimentalLayoutApi::class)
             FlowRow(
-                Modifier.weight(1f),
+                Modifier.weight(1f).padding(top = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {

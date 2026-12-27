@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import com.example.ledger.data.AppPrefs
 import com.example.ledger.data.LedgerDatabase
 import com.example.ledger.ui.MainActivity
 
@@ -67,7 +68,9 @@ class McpForegroundService : Service() {
                 if (server == null || !(server?.isRunning() ?: false)) {
                     val dao = LedgerDatabase.get(this).dao()
                     val cfgStore = McpConfigStore(this)
-                    server = McpServer(dao) { cfgStore.load() }.also { it.start() }
+                    val prefs = AppPrefs(this)
+                    server = McpServer(dao, { cfgStore.load() }, { prefs.defaultAccountId() })
+                        .also { it.start() }
                     updateNotification()
                 } else {
                     updateNotification()

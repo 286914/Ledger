@@ -2,7 +2,6 @@ package com.example.ledger.ui
 
 import android.app.Application
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -67,21 +66,39 @@ data class TimeRange(val from: Long, val to: Long)
 /** 某一天的收支汇总，用于日历格子标记 */
 data class DaySummary(val expense: Double, val income: Double, val count: Int)
 
+/** 账户实时余额：signedBalance 为带符号余额（资产正、负债负），displayBalance 为展示余额（负债显示为正欠款） */
+data class AccountBalance(
+    val account: AccountEntity,
+    val signedBalance: Double,
+    val displayBalance: Double
+)
+
+/** 资产总览：总资产 / 总负债 / 净资产，以及按账户类型的占比汇总 */
+data class AssetSummary(
+    val totalAssets: Double = 0.0,
+    val totalLiabilities: Double = 0.0,
+    val netWorth: Double = 0.0,
+    val assetByType: List<Pair<Int, Double>> = emptyList(),
+    val liabilityByType: List<Pair<Int, Double>> = emptyList()
+)
+
 /**
  * 把一组账单按分类聚合成收支统计。明细页与统计页共用。
  * @param rollUpToParent true=二级分类归并到一级分类统计；false=按实际账单分类（含二级）统计
  */
 fun buildStats(recs: List<RecordEntity>, cats: List<Category>, rollUpToParent: Boolean = false): MonthStats {
+    // 「不计入收支」的账单不参与任何收支统计与分类占比
+    val statRecs = recs.filter { !it.excludeFromStats }
     // 一次构建 id->分类 索引，替代对每个账单/分组做 O(n) 的 cats.find
     val catMap = cats.associateBy { it.id }
-    val expense = recs.filter { it.type == 0 }.sumOf { it.amount }
-    val income = recs.filter { it.type == 1 }.sumOf { it.amount }
+    val expense = statRecs.filter { it.type == 0 }.sumOf { it.amount }
+    val income = statRecs.filter { it.type == 1 }.sumOf { it.amount }
     fun keyOf(id: Long): Long {
         if (!rollUpToParent) return id
         val c = catMap[id]
         return if (c != null && c.parentId != 0L) c.parentId else id
     }
-    fun build(type: Int, total: Double) = recs.filter { it.type == type }
+    fun build(type: Int, total: Double) = statRecs.filter { it.type == type }
         .groupBy { keyOf(it.categoryId) }
         .mapNotNull { (id, items) ->
             catMap[id]?.let { c ->
@@ -106,6 +123,60 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val textVisionStore = TextVisionConfigStore(app)
     private val customProviderStore = CustomProviderStore(app)
     private val appPrefs = AppPrefs(app)
+
+    init {
+        // 启动后台清理临时缓存、孤儿图片与 WAL，避免「用户数据和缓存」无限制膨胀
+        viewModelScope.launch(Dispatchers.IO) {
+            migrateLegacyExclusionFlags()
+            cleanupStorage()
+        }
+    }
+
+    /** 一次性把旧版 SharedPreferences 的 {id}_noExpense / {id}_noBudget 标记迁移到 Room，避免老用户设置丢失 */
+    private suspend fun migrateLegacyExclusionFlags() {
+        val extras = getApplication<Application>()
+            .getSharedPreferences("record_detail_extras", Application.MODE_PRIVATE)
+        val statsIds = mutableSetOf<Long>()
+        val budgetIds = mutableSetOf<Long>()
+        extras.all.forEach { (k, v) ->
+            if (v != true) return@forEach
+            if (k.endsWith("_noExpense")) k.removeSuffix("_noExpense").toLongOrNull()?.let { statsIds += it }
+            if (k.endsWith("_noBudget")) k.removeSuffix("_noBudget").toLongOrNull()?.let { budgetIds += it }
+        }
+        if (statsIds.isEmpty() && budgetIds.isEmpty()) return
+        if (statsIds.isNotEmpty()) dao.setRecordsExcludeFromStats(statsIds.toList(), true)
+        if (budgetIds.isNotEmpty()) dao.setRecordsExcludeFromBudget(budgetIds.toList(), true)
+        extras.edit().apply {
+            statsIds.forEach { remove("${it}_noExpense") }
+            budgetIds.forEach { remove("${it}_noBudget") }
+        }.apply()
+    }
+
+    /** 临时缓存每次启动都清；孤儿图片与 WAL 每 24 小时深度清理一次 */
+    private suspend fun cleanupStorage() {
+        val ctx = getApplication<Application>()
+        val now = System.currentTimeMillis()
+        listOf(File(ctx.cacheDir, "images"), File(ctx.cacheDir, "updates")).forEach { dir ->
+            runCatching { dir.listFiles()?.forEach { runCatching { it.delete() } } }
+        }
+        val pref = ctx.getSharedPreferences("ledger_maintenance", android.content.Context.MODE_PRIVATE)
+        if (now - pref.getLong("last_cleanup", 0L) < 24L * 60 * 60 * 1000) return
+        runCatching {
+            val cutoff = now - 24L * 60 * 60 * 1000
+            val attachmentPaths = dao.allAttachmentsOnce().map { it.filePath }.toSet()
+            File(ctx.filesDir, "attachments").listFiles()
+                ?.filter { it.isFile && it.lastModified() < cutoff && it.absolutePath !in attachmentPaths }
+                ?.forEach { runCatching { it.delete() } }
+            val itemPaths = dao.allItemsOnce().mapNotNull { it.imagePath.ifBlank { null } }.toSet()
+            File(ctx.filesDir, "items").listFiles()
+                ?.filter { it.isFile && it.lastModified() < cutoff && it.absolutePath !in itemPaths }
+                ?.forEach { runCatching { it.delete() } }
+            // 截断 WAL，避免 -wal 文件长期积压占用空间
+            LedgerDatabase.get(ctx).openHelper.writableDatabase.execSQL("PRAGMA wal_checkpoint(TRUNCATE)")
+            pref.edit().putLong("last_cleanup", now).apply()
+        }
+    }
+
     /** 商家备注 → 固定分类规则（本机存储，识别时自动套用） */
     val merchantRules = MerchantRuleStore(app)
 
@@ -583,18 +654,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         updated.size
     }
 
-    /** 把图片 Uri 存到 app 内部 items 目录，返回路径；失败 null */
+    /** 把图片 Uri 压缩存到 app 内部 items 目录，返回路径；失败 null */
     suspend fun saveItemImage(uri: android.net.Uri): String? = withContext(Dispatchers.IO) {
-        runCatching {
-            val dir = File(getApplication<Application>().filesDir, "items").apply { mkdirs() }
-            val file = File(dir, "item-${System.currentTimeMillis()}-${(Math.random() * 100000).toInt()}.jpg")
-            getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
-                val bitmap = BitmapFactory.decodeStream(input) ?: return@withContext null
-                FileOutputStream(file).use { out -> bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out) }
-                bitmap.recycle()
-            } ?: return@withContext null
-            file.absolutePath
-        }.getOrNull()
+        com.example.ledger.data.ImageStorage.saveFromUri(
+            getApplication(), uri, File(getApplication<Application>().filesDir, "items"), "item"
+        )?.absolutePath
     }
 
     // ---------- 导入账单管理 ----------
@@ -638,6 +702,170 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val categoryMap: StateFlow<Map<Long, Category>> = categories.map { list ->
         list.associateBy { it.id }
     }.stateIn(viewModelScope, eager, emptyMap())
+
+    // ---------- 资产：账户 / 转账 / 余额调整 ----------
+    val accounts: StateFlow<List<AccountEntity>> = dao.accounts().stateIn(viewModelScope, eager, emptyList())
+    val transfers: StateFlow<List<TransferEntity>> = dao.transfers().stateIn(viewModelScope, eager, emptyList())
+    val balanceAdjustments: StateFlow<List<BalanceAdjustment>> =
+        dao.balanceAdjustments().stateIn(viewModelScope, eager, emptyList())
+
+    val accountMap: StateFlow<Map<Long, AccountEntity>> = accounts.map { list ->
+        list.associateBy { it.id }
+    }.stateIn(viewModelScope, eager, emptyMap())
+
+    private val _defaultAccountId = MutableStateFlow(appPrefs.defaultAccountId())
+    val defaultAccountId: StateFlow<Long> = _defaultAccountId.asStateFlow()
+    fun setDefaultAccountId(id: Long) {
+        appPrefs.setDefaultAccountId(id)
+        _defaultAccountId.value = id
+    }
+
+    /** 生效默认账户（0=未指定），随偏好/账户显隐实时变化；供各页面响应式收集 */
+    val effectiveDefaultAccountIdFlow: StateFlow<Long> =
+        combine(defaultAccountId, accounts) { pref, accs ->
+            when {
+                pref == 0L -> 0L
+                accs.any { it.id == pref && !it.hidden } -> pref
+                else -> accs.firstOrNull { !it.hidden }?.id ?: 0L
+            }
+        }.stateIn(viewModelScope, eager, 0L)
+
+    /**
+     * 账户余额 = 初始余额 + 收入 - 支出 - 转出 + 转入 + 余额调整（带符号空间）。
+     * 负债账户初始欠款与支出取负，还款（转入）取正，因此 signedBalance 恒为「资产正、负债负」。
+     */
+    val accountBalances: StateFlow<List<AccountBalance>> = combine(
+        accounts, allRecords, transfers, balanceAdjustments
+    ) { accs, recs, trans, adjs ->
+        accs.map { a ->
+            val recDelta = recs.filter { it.accountId == a.id }.sumOf { r ->
+                if (r.type == 1) r.amount else -r.amount
+            }
+            val transferDelta = trans.sumOf { t ->
+                when {
+                    t.fromAccountId == a.id && t.toAccountId == a.id -> 0.0
+                    t.toAccountId == a.id -> t.amount
+                    t.fromAccountId == a.id -> -t.amount
+                    else -> 0.0
+                }
+            }
+            val adjustDelta = adjs.filter { it.accountId == a.id }.sumOf { it.delta }
+            val signed = a.signedInitial + recDelta + transferDelta + adjustDelta
+            AccountBalance(a, signed, if (a.kind == 1) -signed else signed)
+        }
+    }.stateIn(viewModelScope, eager, emptyList())
+
+    val assetSummary: StateFlow<AssetSummary> = accountBalances.map { list ->
+        val visible = list.filter { !it.account.hidden }
+        val assets = visible.filter { it.account.kind == 0 }
+        val liabilities = visible.filter { it.account.kind == 1 }
+        // 与下方分布占比口径保持一致（负余额资产账户不拉低总资产，避免占比总和≠100%）
+        val totalAssets = assets.sumOf { maxOf(0.0, it.signedBalance) }
+        val totalLiabilities = liabilities.sumOf { maxOf(0.0, it.displayBalance) }
+        AssetSummary(
+            totalAssets = totalAssets,
+            totalLiabilities = totalLiabilities,
+            netWorth = totalAssets - totalLiabilities,
+            assetByType = assets.groupBy { it.account.type }
+                .map { (type, items) -> type to items.sumOf { maxOf(0.0, it.signedBalance) } }
+                .filter { it.second > 0.0 }.sortedByDescending { it.second },
+            liabilityByType = liabilities.groupBy { it.account.type }
+                .map { (type, items) -> type to items.sumOf { maxOf(0.0, it.displayBalance) } }
+                .filter { it.second > 0.0 }.sortedByDescending { it.second }
+        )
+    }.stateIn(viewModelScope, eager, AssetSummary())
+
+    /** 当前默认账户：0=未指定；失效时回退到首个未隐藏账户 */
+    fun effectiveDefaultAccountId(): Long = effectiveDefaultAccountIdFlow.value
+
+    fun saveAccount(a: AccountEntity, onDone: ((Long) -> Unit)? = null) = viewModelScope.launch {
+        val id = if (a.id == 0L) {
+            val maxOrder = accounts.value.maxOfOrNull { it.sortOrder } ?: -1
+            dao.addAccount(a.copy(sortOrder = if (a.sortOrder == 0) maxOrder + 1 else a.sortOrder))
+        } else {
+            dao.updateAccount(a)
+            a.id
+        }
+        if (id == _defaultAccountId.value && a.hidden) setDefaultAccountId(0L)
+        withContext(Dispatchers.Main) { onDone?.invoke(id) }
+    }
+
+    fun setAccountHidden(a: AccountEntity, hidden: Boolean) = viewModelScope.launch {
+        dao.updateAccount(a.copy(hidden = hidden))
+        if (hidden && _defaultAccountId.value == a.id) setDefaultAccountId(0L)
+    }
+
+    fun moveAccount(a: AccountEntity, up: Boolean) = viewModelScope.launch {
+        val sorted = accounts.value.sortedWith(compareBy<AccountEntity> { it.sortOrder }.thenBy { it.id })
+        val idx = sorted.indexOfFirst { it.id == a.id }
+        val swap = idx + if (up) -1 else 1
+        if (idx < 0 || swap !in sorted.indices) return@launch
+        val list = sorted.toMutableList()
+        val tmp = list[idx]
+        list[idx] = list[swap]
+        list[swap] = tmp
+        dao.updateAccounts(list.mapIndexed { i, item -> item.copy(sortOrder = i) })
+    }
+
+    /** 删除账户：存在账单/转账/余额调整引用时拒绝，避免余额计算失真 */
+    fun deleteAccount(a: AccountEntity, onResult: ((Boolean, String) -> Unit)? = null) = viewModelScope.launch {
+        val usedRecords = allRecords.value.count { it.accountId == a.id }
+        val usedTransfers = transfers.value.count { it.fromAccountId == a.id || it.toAccountId == a.id }
+        val usedAdjusts = balanceAdjustments.value.count { it.accountId == a.id }
+        if (usedRecords > 0 || usedTransfers > 0 || usedAdjusts > 0) {
+            withContext(Dispatchers.Main) {
+                onResult?.invoke(false, "该账户已有 $usedRecords 笔账单、$usedTransfers 笔转账、$usedAdjusts 笔余额调整，不能删除，可改为隐藏")
+            }
+            return@launch
+        }
+        dao.deleteAccount(a)
+        if (_defaultAccountId.value == a.id) setDefaultAccountId(0L)
+        withContext(Dispatchers.Main) { onResult?.invoke(true, "已删除账户") }
+    }
+
+    /** 账户间转账：不计收支统计，只改变两个账户余额 */
+    fun addTransfer(
+        fromId: Long, toId: Long, amount: Double, timestamp: Long, note: String,
+        onResult: ((Boolean, String) -> Unit)? = null
+    ) = viewModelScope.launch {
+        when {
+            fromId == toId -> withContext(Dispatchers.Main) { onResult?.invoke(false, "转出和转入账户不能相同") }
+            amount <= 0.0 -> withContext(Dispatchers.Main) { onResult?.invoke(false, "金额必须大于 0") }
+            dao.accountById(fromId) == null || dao.accountById(toId) == null ->
+                withContext(Dispatchers.Main) { onResult?.invoke(false, "账户不存在") }
+            else -> {
+                dao.addTransfer(
+                    TransferEntity(
+                        fromAccountId = fromId, toAccountId = toId, amount = amount,
+                        timestamp = timestamp, note = note.trim(), bookId = _currentBookId.value
+                    )
+                )
+                withContext(Dispatchers.Main) { onResult?.invoke(true, "转账已保存") }
+            }
+        }
+    }
+
+    fun deleteTransfer(t: TransferEntity) = viewModelScope.launch { dao.deleteTransfer(t) }
+
+    /** 余额调整：以「调整后展示余额」计算带符号增量，写入流水 */
+    fun adjustBalance(
+        accountId: Long, targetDisplay: Double, note: String,
+        onResult: ((Boolean, String) -> Unit)? = null
+    ) = viewModelScope.launch {
+        val acc = dao.accountById(accountId)
+        if (acc == null) {
+            withContext(Dispatchers.Main) { onResult?.invoke(false, "账户不存在") }
+            return@launch
+        }
+        val currentDisplay = accountBalances.value.firstOrNull { it.account.id == accountId }?.displayBalance ?: 0.0
+        val delta = if (acc.kind == 1) -(targetDisplay - currentDisplay) else (targetDisplay - currentDisplay)
+        if (kotlin.math.abs(delta) < 0.001) {
+            withContext(Dispatchers.Main) { onResult?.invoke(false, "余额未变化") }
+            return@launch
+        }
+        dao.addBalanceAdjustment(BalanceAdjustment(accountId = accountId, delta = delta, note = note.trim()))
+        withContext(Dispatchers.Main) { onResult?.invoke(true, "余额已调整") }
+    }
 
     // ---------- 账本 ----------
     private val bookPrefs = app.getSharedPreferences("ledger_books_prefs", Application.MODE_PRIVATE)
@@ -700,24 +928,33 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         buildStats(list.filter { it.timestamp >= start && it.timestamp < end }, cats)
     }.stateIn(viewModelScope, eager, MonthStats(0.0, 0.0, emptyList(), emptyList()))
 
+    /** 账单详情「不计入收支」开关：只影响统计口径，不影响账户余额 */
+    fun setRecordExcludeFromStats(id: Long, value: Boolean) = viewModelScope.launch {
+        dao.setRecordExcludeFromStats(id, value)
+    }
+
+    /** 账单详情「不计入预算」开关：只影响月度预算占用 */
+    fun setRecordExcludeFromBudget(id: Long, value: Boolean) = viewModelScope.launch {
+        dao.setRecordExcludeFromBudget(id, value)
+    }
+
+    /** 兼容旧调用：关闭两个开关后改为 Room 字段驱动，records 流变化会自动重算 */
+    fun notifyBudgetChanged() { /* no-op: monthlyBudgetUsed 现由 records 流直接驱动 */ }
+
     /**
-     * 本月计入预算的支出：与账单详情页既有「不计入预算」开关联动（record_detail_extras 的 {id}_noBudget）。
+     * 本月计入预算的支出：「不计入预算」与「不计入收支」任一开启都不占用预算。
      * 依赖 monthlyBudget 触发重算，确保修改预算金额后立即刷新。
      */
     private val _budgetRevision = MutableStateFlow(0)
-    /** 账单详情切换「不计入预算」后调用，触发预算已用金额重算 */
-    fun notifyBudgetChanged() { _budgetRevision.value++ }
 
     val monthlyBudgetUsed: StateFlow<Double> = combine(records, monthlyBudget, _budgetRevision) { list, _, _ ->
         val ym = YearMonth.now()
         val start = ym.atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
         val end = ym.plusMonths(1).atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
-        val extras = getApplication<Application>()
-            .getSharedPreferences("record_detail_extras", Application.MODE_PRIVATE)
-        val excluded = extras.all.filter { (k, v) -> k.endsWith("_noBudget") && v == true }
-            .mapNotNull { (k, _) -> k.removeSuffix("_noBudget").toLongOrNull() }.toSet()
-        list.filter { it.type == 0 && it.timestamp >= start && it.timestamp < end && it.id !in excluded }
-            .sumOf { it.amount }
+        list.filter {
+            it.type == 0 && it.timestamp >= start && it.timestamp < end &&
+                !it.excludeFromStats && !it.excludeFromBudget
+        }.sumOf { it.amount }
     }.stateIn(viewModelScope, eager, 0.0)
 
     fun prevMonth() { _month.value = _month.value.minusMonths(1) }
@@ -819,8 +1056,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 .groupBy { java.time.Instant.ofEpochMilli(it.timestamp).atZone(zone).toLocalDate() }
                 .mapValues { (_, items) ->
                     DaySummary(
-                        expense = items.filter { it.type == 0 }.sumOf { it.amount },
-                        income = items.filter { it.type == 1 }.sumOf { it.amount },
+                        expense = items.filter { it.type == 0 && !it.excludeFromStats }.sumOf { it.amount },
+                        income = items.filter { it.type == 1 && !it.excludeFromStats }.sumOf { it.amount },
                         count = items.size
                     )
                 }
@@ -836,12 +1073,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         bookId: Long = _currentBookId.value,
         source: Int = RecordSource.MANUAL,
         imageUri: android.net.Uri? = null,
-        tags: String = ""
+        tags: String = "",
+        accountId: Long = 0L
     ) = viewModelScope.launch {
         val cleanTags = joinTags(tags.parseTags())
         rememberTags(tags.parseTags())
         val id = dao.addRecord(
-            RecordEntity(0, amount, type, categoryId, note, timestamp, bookId, source, tags = cleanTags)
+            RecordEntity(0, amount, type, categoryId, note, timestamp, bookId, source,
+                tags = cleanTags, accountId = accountId)
         )
         if (imageUri != null) {
             val path = saveImageToAttachments(imageUri)
@@ -859,12 +1098,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         bookId: Long, source: Int, imageUri: android.net.Uri?,
         itemName: String, itemCategoryId: Long,
         tags: String = "",
+        accountId: Long = 0L,
         onDone: (() -> Unit)? = null
     ) = viewModelScope.launch {
         val cleanTags = joinTags(tags.parseTags())
         rememberTags(tags.parseTags())
         val recordId = dao.addRecord(
-            RecordEntity(0, amount, type, categoryId, note, timestamp, bookId, source, tags = cleanTags)
+            RecordEntity(0, amount, type, categoryId, note, timestamp, bookId, source,
+                tags = cleanTags, accountId = accountId)
         )
         if (imageUri != null) {
             val path = saveImageToAttachments(imageUri)
@@ -881,7 +1122,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             dao.updateRecord(RecordEntity(
                 id = recordId, amount = amount, type = type, categoryId = categoryId,
                 note = note.trim(), timestamp = timestamp, bookId = bookId, source = source,
-                importBatchId = 0, itemId = itemId, tags = cleanTags
+                importBatchId = 0, itemId = itemId, tags = cleanTags, accountId = accountId
             ))
         }
         withContext(Dispatchers.Main) { onDone?.invoke() }
@@ -944,7 +1185,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val ts = target.atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
             dao.addRecord(
                 RecordEntity(0, rule.amount, rule.type, rule.categoryId, rule.note, ts,
-                    rule.bookId, RecordSource.MANUAL, tags = joinTags(rule.tagList()))
+                    rule.bookId, RecordSource.MANUAL, tags = joinTags(rule.tagList()),
+                    accountId = rule.accountId)
             )
             rememberTags(rule.tagList())
             val next = rule.nextOccurrence(target, zone)
@@ -974,7 +1216,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val ts = cur.atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
                 newRecords.add(
                     RecordEntity(0, rule.amount, rule.type, rule.categoryId, rule.note, ts,
-                        rule.bookId, RecordSource.MANUAL, tags = joinTags(rule.tagList()))
+                        rule.bookId, RecordSource.MANUAL, tags = joinTags(rule.tagList()),
+                    accountId = rule.accountId)
                 )
                 rememberTags(rule.tagList())
                 cur = rule.nextOccurrence(cur, zone)
@@ -1028,12 +1271,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun exportRecordsCsv(ids: Set<Long>, format: UniversalCsv.ExportFormat): String =
         withContext(Dispatchers.IO) {
             val recs = if (ids.isEmpty()) allRecords.value else allRecords.value.filter { it.id in ids }
-            UniversalCsv.serialize(recs, dao.allCategoriesOnce(), format)
+            UniversalCsv.serialize(recs, dao.allCategoriesOnce(), format, dao.allAccountsOnce())
         }
 
     suspend fun exportRecordsExcel(ids: Set<Long>): ByteArray = withContext(Dispatchers.IO) {
         val recs = if (ids.isEmpty()) allRecords.value else allRecords.value.filter { it.id in ids }
-        UniversalCsv.serializeExcel(recs, dao.allCategoriesOnce())
+        UniversalCsv.serializeExcel(recs, dao.allCategoriesOnce(), dao.allAccountsOnce())
     }
 
     // ---------- 附件 ----------
@@ -1092,21 +1335,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         dao.addAttachment(Attachment(0, recordId, path))
     }
 
-    /** 把外部图片 Uri 复制到内部 attachments 目录，返回文件路径；失败返回 null */
+    /** 把外部图片 Uri 压缩存到内部 attachments 目录，返回文件路径；失败返回 null */
     suspend fun saveImageToAttachments(uri: android.net.Uri): String? = withContext(Dispatchers.IO) {
-        runCatching {
-            val dir = File(getApplication<Application>().filesDir, "attachments").apply { mkdirs() }
-            val file = File(dir, "att-${System.currentTimeMillis()}-${(Math.random() * 100000).toInt()}.jpg")
-            getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
-                val bitmap = BitmapFactory.decodeStream(input)
-                    ?: return@withContext null
-                FileOutputStream(file).use { out ->
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
-                }
-                bitmap.recycle()
-            } ?: return@withContext null
-            file.absolutePath
-        }.getOrNull()
+        com.example.ledger.data.ImageStorage.saveFromUri(
+            getApplication(), uri, File(getApplication<Application>().filesDir, "attachments"), "att"
+        )?.absolutePath
     }
 
     // ---------- 外部分享进来的图片（截图直接分享到 App 识图） ----------
@@ -1122,14 +1355,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun submitExternalImport(uri: android.net.Uri) { _externalImportUri.value = uri }
     fun clearExternalImport() { _externalImportUri.value = null }
 
-    /** 保存 Bitmap 到附件目录（识图时直接把已解码的图存下来，省一次解码） */
+    /** 压缩保存 Bitmap 到附件目录（识图时直接把已解码的图存下来，省一次解码） */
     suspend fun saveBitmapAttachment(bitmap: Bitmap): String? = withContext(Dispatchers.IO) {
-        runCatching {
-            val dir = File(getApplication<Application>().filesDir, "attachments").apply { mkdirs() }
-            val file = File(dir, "att-${System.currentTimeMillis()}-${(Math.random() * 100000).toInt()}.jpg")
-            FileOutputStream(file).use { out -> bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out) }
-            file.absolutePath
-        }.getOrNull()
+        com.example.ledger.data.ImageStorage.saveBitmap(
+            bitmap, File(getApplication<Application>().filesDir, "attachments"), "att"
+        )?.absolutePath
     }
 
     fun addCategory(c: Category) = viewModelScope.launch { dao.addCategory(c) }
@@ -1169,7 +1399,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun exportBillsCsv(includeAttachments: Boolean = false): String = withContext(Dispatchers.IO) {
         CsvUtil.serializeBills(
             dao.allCategoriesOnce(), dao.allRecordsOnce(), dao.allBooksOnce(),
-            collectAttachments(includeAttachments)
+            collectAttachments(includeAttachments),
+            dao.allAccountsOnce(), dao.allTransfersOnce(), dao.allBalanceAdjustmentsOnce()
         )
     }
 
@@ -1185,7 +1416,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         CsvUtil.serialize(
             dao.allCategoriesOnce(), dao.allRecordsOnce(), dao.allBooksOnce(),
             collectAttachments(includeAttachments),
-            dao.allItemCategoriesOnce(), collectItemBackups(includeAttachments)
+            dao.allItemCategoriesOnce(), collectItemBackups(includeAttachments),
+            dao.allAccountsOnce(), dao.allTransfersOnce(), dao.allBalanceAdjustmentsOnce()
         )
     }
 
@@ -1212,6 +1444,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * @param replace true=覆盖（清空该范围后按备份原样恢复，ID 保留）；false=追加（合并分类，重映射 ID）
      * @param scope 导入范围：账单 / 记物 / 全部（ALL 用于兼容旧的全量备份）
      */
+    /** 导入时按名称查找或新建账户，返回账户 id；空白名返回 0（未指定） */
+    private suspend fun ensureAccountByName(name: String, type: Int = AccountType.OTHER, kind: Int = 0): Long {
+        val clean = name.trim()
+        if (clean.isBlank()) return 0L
+        val all = dao.allAccountsOnce()
+        all.firstOrNull { it.name.equals(clean, ignoreCase = true) }?.let { return it.id }
+        val maxOrder = all.maxOfOrNull { it.sortOrder } ?: -1
+        return dao.addAccount(AccountEntity(0, clean, type, kind, 0.0, sortOrder = maxOrder + 1))
+    }
+
     suspend fun importCsv(
         text: String,
         replace: Boolean,
@@ -1239,6 +1481,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             dao.clearCategories()
             dao.clearCustomBooks()
             dao.clearBatches()
+            dao.clearTransfers()
+            dao.clearBalanceAdjustments()
+            if (backup.accounts.isNotEmpty()) dao.insertAccounts(backup.accounts)
+            else dao.insertAccounts(DEFAULT_ACCOUNTS)
             val restorableBooks = booksInBackup.map { b ->
                 if (b.name == DEFAULT_BOOK.name) b.copy(id = DEFAULT_BOOK_ID, builtIn = true)
                 else b.copy(id = if (b.id == DEFAULT_BOOK_ID) 0L else b.id)
@@ -1259,6 +1505,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (replace) {
                 dao.insertCategories(backup.categories)
                 dao.insertRecords(backup.records)
+                backup.transfers.forEach { runCatching { dao.addTransfer(it) } }
+                backup.adjustments.forEach { runCatching { dao.addBalanceAdjustment(it) } }
                 // 覆盖模式 id 原样保留，附件 recordId 直接对应
                 val recIdMap = backup.records.associate { it.id to it.id }
                 resAtt = restoreAttachments(backup.attachments, recIdMap)
@@ -1282,6 +1530,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val batchId = dao.addBatch(
                     ImportBatch(platform = "本地备份追加", fileName = "备份导入", bookId = _currentBookId.value)
                 )
+                // 账户按名称映射 / 新建，保证追加导入的账单仍能计入对应账户余额
+                val accIdMap = mutableMapOf(0L to 0L)
+                backup.accounts.forEach { a ->
+                    accIdMap[a.id] = ensureAccountByName(a.name, a.type, a.kind)
+                }
                 val pairs = backup.records.mapNotNull { r ->
                     val mappedCat = idMap[r.categoryId]
                     if (mappedCat == null) {
@@ -1292,12 +1545,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             id = 0,
                             categoryId = mappedCat,
                             bookId = bookMap[r.bookId] ?: DEFAULT_BOOK_ID,
-                            importBatchId = batchId
+                            importBatchId = batchId,
+                            accountId = accIdMap[r.accountId] ?: 0L
                         )
                     }
                 }
                 val newIds = dao.insertRecords(pairs.map { it.second })
                 val recIdMap = pairs.mapIndexed { i, p -> p.first.id to newIds[i] }.toMap()
+                backup.transfers.forEach { t ->
+                    val from = accIdMap[t.fromAccountId] ?: return@forEach
+                    val to = accIdMap[t.toAccountId] ?: return@forEach
+                    if (from != 0L && to != 0L) {
+                        dao.addTransfer(t.copy(id = 0, fromAccountId = from, toAccountId = to))
+                    }
+                }
+                backup.adjustments.forEach { a ->
+                    val acc = accIdMap[a.accountId] ?: return@forEach
+                    if (acc != 0L) dao.addBalanceAdjustment(a.copy(id = 0, accountId = acc))
+                }
                 resAtt = restoreAttachments(backup.attachments, recIdMap)
                 resCategories = idMap.size
                 resRecords = pairs.size
@@ -1473,22 +1738,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val newRecords = parsed.records.map { u ->
             val parentId = ensureCategory(u.category, u.type, 0L)
             val catId = if (u.subCategory.isNotBlank()) ensureCategory(u.subCategory, u.type, parentId) else parentId
+            val guessedType = AccountType.guess(u.account)
+            val accountId = if (u.account.isBlank()) 0L
+                else ensureAccountByName(u.account, guessedType, AccountType.guessKind(u.account))
             RecordEntity(
                 id = 0,
                 amount = u.amount,
                 type = u.type,
                 categoryId = catId,
-                note = buildString {
-                    if (u.note.isNotBlank()) append(u.note)
-                    if (u.account.isNotBlank()) {
-                        if (isNotEmpty()) append(" · ")
-                        append(u.account)
-                    }
-                },
+                note = u.note,
                 timestamp = u.timestamp,
                 bookId = targetBookId,
                 source = RecordSource.MANUAL,
-                importBatchId = batchId
+                importBatchId = batchId,
+                accountId = accountId
             )
         }
         dao.insertRecords(newRecords)
@@ -1504,12 +1767,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 导出为通用 CSV 文本（钱迹模板 / 简洁通用），导出全部账本账单。 */
     suspend fun exportUniversal(format: UniversalCsv.ExportFormat): String = withContext(Dispatchers.IO) {
-        UniversalCsv.serialize(dao.allRecordsOnce(), dao.allCategoriesOnce(), format)
+        UniversalCsv.serialize(dao.allRecordsOnce(), dao.allCategoriesOnce(), format, dao.allAccountsOnce())
     }
 
     /** 导出为 Excel（xlsx）字节，导出全部账本账单。 */
     suspend fun exportUniversalExcel(): ByteArray = withContext(Dispatchers.IO) {
-        UniversalCsv.serializeExcel(dao.allRecordsOnce(), dao.allCategoriesOnce())
+        UniversalCsv.serializeExcel(dao.allRecordsOnce(), dao.allCategoriesOnce(), dao.allAccountsOnce())
     }
 
     /** 把备份里的附件 base64 还原成 App 内部图片文件并挂到恢复后的账单上 */

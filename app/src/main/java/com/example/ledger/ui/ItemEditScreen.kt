@@ -1,6 +1,5 @@
 package com.example.ledger.ui
 
-import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -126,12 +125,17 @@ fun ItemEditScreen(vm: AppViewModel, nav: NavHostController, id: Long, fromRecor
             WhiteCard {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (imagePath.isNotBlank() && File(imagePath).exists()) {
-                        val bmp = remember(imagePath) { runCatching { BitmapFactory.decodeFile(imagePath) }.getOrNull() }
+                        val bmp = remember(imagePath) {
+                            com.example.ledger.data.ImageStorage.loadThumbnail(imagePath, 600)
+                        }
                         if (bmp != null) {
                             Image(
                                 bmp.asImageBitmap(), null,
                                 Modifier.fillMaxWidth().height(160.dp).clip(RoundedCornerShape(12.dp))
-                                    .clickable { zoomBitmap = bmp },
+                                    .clickable {
+                                        zoomBitmap = com.example.ledger.data.ImageStorage
+                                            .loadThumbnail(imagePath, 1600)
+                                    },
                                 contentScale = ContentScale.Crop
                             )
                         }

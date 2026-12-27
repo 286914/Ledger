@@ -435,9 +435,12 @@ object UniversalCsv {
     private fun buildTable(
         records: List<RecordEntity>,
         categories: List<Category>,
-        format: ExportFormat
+        format: ExportFormat,
+        accounts: List<AccountEntity> = emptyList()
     ): List<List<String>> {
         val catMap = categories.associateBy { it.id }
+        val accMap = accounts.associateBy { it.id }
+        fun accName(r: RecordEntity): String = accMap[r.accountId]?.name.orEmpty()
         fun names(r: RecordEntity): Pair<String, String> {
             val c = catMap[r.categoryId] ?: return "其他" to ""
             return if (c.parentId != 0L) {
@@ -453,19 +456,20 @@ object UniversalCsv {
                     val (c1, c2) = names(r)
                     table.add(listOf(
                         time, c1, c2, if (r.type == 0) "支出" else "收入",
-                        "%.2f".format(Locale.ROOT, r.amount), "", "", r.note,
-                        "", "", "", "", ""
+                        "%.2f".format(Locale.ROOT, r.amount), accName(r), "", r.note,
+                        "", "", "", "", r.tags
                     ))
                 }
             }
             ExportFormat.SIMPLE, ExportFormat.EXCEL -> {
-                table.add(listOf("日期", "类型", "金额", "分类", "二级分类", "备注"))
+                table.add(listOf("日期", "类型", "金额", "分类", "二级分类", "收支账户", "标签", "备注"))
                 records.forEach { r ->
                     val time = synchronized(EXPORT_TIME_FMT) { EXPORT_TIME_FMT.format(java.util.Date(r.timestamp)) }
                     val (c1, c2) = names(r)
                     table.add(listOf(
                         time, if (r.type == 0) "支出" else "收入",
-                        "%.2f".format(Locale.ROOT, r.amount), c1, c2, r.note
+                        "%.2f".format(Locale.ROOT, r.amount), c1, c2,
+                        accName(r), r.tags, r.note
                     ))
                 }
             }
@@ -474,8 +478,11 @@ object UniversalCsv {
     }
 
     /** 导出为 CSV 文本（UTF-8 BOM，Excel 双击中文不乱码）。 */
-    fun serialize(records: List<RecordEntity>, categories: List<Category>, format: ExportFormat): String {
-        val table = buildTable(records, categories, format)
+    fun serialize(
+        records: List<RecordEntity>, categories: List<Category>, format: ExportFormat,
+        accounts: List<AccountEntity> = emptyList()
+    ): String {
+        val table = buildTable(records, categories, format, accounts)
         val sb = StringBuilder()
         table.forEach { cells ->
             sb.append(cells.joinToString(",") { CsvUtil.escape(it) }).append('\n')
@@ -484,7 +491,10 @@ object UniversalCsv {
     }
 
     /** 导出为 Excel（xlsx）字节：可被 Excel/WPS 及各记账应用打开导入。 */
-    fun serializeExcel(records: List<RecordEntity>, categories: List<Category>): ByteArray {
-        return XlsxUtil.build(buildTable(records, categories, ExportFormat.SIMPLE))
+    fun serializeExcel(
+        records: List<RecordEntity>, categories: List<Category>,
+        accounts: List<AccountEntity> = emptyList()
+    ): ByteArray {
+        return XlsxUtil.build(buildTable(records, categories, ExportFormat.SIMPLE, accounts))
     }
 }

@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.ledger"
         minSdk = 24                // API 24+ 用 java.time，靠 desugaring 兜底
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.2.0"
+        versionCode = 7
+        versionName = "1.3.0"
         // 只保留主流真机 ABI（体积优化）
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         // 只打包中文/英文资源，剔除其余语言（体积优化）
@@ -23,12 +23,24 @@ android {
     lint {
         checkReleaseBuilds = false
     }
+    // 固定发布签名：密钥随项目保存，不再依赖可能被重置的 ~/.android/debug.keystore
+    signingConfigs {
+        create("release") {
+            storeFile = file("../signing/ledger-release.jks")
+            storePassword = "ledger2026"
+            keyAlias = "ledger"
+            keyPassword = "ledger2026"
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
+        }
+    }
     buildTypes {
         getByName("release") {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.getByName("debug") // 用 debug 签名，方便直接安装
+            signingConfig = signingConfigs.getByName("release")
         }
     }
     compileOptions {

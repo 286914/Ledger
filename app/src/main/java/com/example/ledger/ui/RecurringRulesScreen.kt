@@ -37,6 +37,7 @@ fun RecurringRulesScreen(vm: AppViewModel, nav: NavHostController) {
     val rules by vm.recurringRules.collectAsState()
     val cats by vm.categories.collectAsState()
     val books by vm.books.collectAsState()
+    val accounts by vm.accounts.collectAsState()
     val catMap by vm.categoryMap.collectAsState()
     val tagHistory by vm.tagHistory.collectAsState()
     var editing by remember { mutableStateOf<RecurringRule?>(null) }
@@ -102,8 +103,11 @@ fun RecurringRulesScreen(vm: AppViewModel, nav: NavHostController) {
                                         color = if (rule.type == 0) expenseAmountColor() else incomeAmountColor()
                                     )
                                     Text(
-                                        listOfNotNull(cat?.name, rule.note.ifBlank { null })
-                                            .joinToString(" · "),
+                                        listOfNotNull(
+                                            cat?.name,
+                                            accountShortLabel(accounts, rule.accountId).ifBlank { null },
+                                            rule.note.ifBlank { null }
+                                        ).joinToString(" · "),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.outline
                                     )
@@ -173,8 +177,11 @@ fun RecurringRulesScreen(vm: AppViewModel, nav: NavHostController) {
             rule = editing,
             cats = cats,
             books = books,
+            accounts = accounts,
             tagHistory = tagHistory,
             defaultBookId = vm.currentBookId.value,
+            defaultAccountId = vm.effectiveDefaultAccountId(),
+            onManageAccounts = { showEditor = false; editing = null; nav.navigate("assets") },
             onDismiss = { showEditor = false; editing = null },
             onSave = { saved ->
                 vm.saveRecurringRule(saved)
@@ -208,8 +215,11 @@ private fun RecurringRuleDialog(
     rule: RecurringRule?,
     cats: List<Category>,
     books: List<LedgerBook>,
+    accounts: List<AccountEntity>,
     tagHistory: Set<String>,
     defaultBookId: Long,
+    defaultAccountId: Long,
+    onManageAccounts: () -> Unit,
     onDismiss: () -> Unit,
     onSave: (RecurringRule) -> Unit
 ) {
@@ -223,6 +233,7 @@ private fun RecurringRuleDialog(
     var note by remember { mutableStateOf(rule?.note ?: "") }
     var tags by remember { mutableStateOf(rule?.tags ?: "") }
     var bookId by remember { mutableLongStateOf(rule?.bookId ?: defaultBookId) }
+    var accountId by remember { mutableLongStateOf(rule?.accountId ?: defaultAccountId) }
     var unit by remember { mutableIntStateOf(rule?.intervalUnit ?: RecurringUnit.MONTH) }
     var step by remember { mutableStateOf((rule?.intervalValue ?: 1).toString()) }
     var startDate by remember {
@@ -297,6 +308,12 @@ private fun RecurringRuleDialog(
                         value = cats.firstOrNull { it.id == catId }?.name ?: "点击选择分类",
                         placeholder = "点击选择分类"
                     ) { pickerType = type; showCatPicker = true }
+                    AccountSelectorRow(
+                        selectedId = accountId,
+                        accounts = accounts,
+                        onSelect = { accountId = it },
+                        onManage = onManageAccounts
+                    )
                     OutlinedTextField(
                         value = note,
                         onValueChange = { note = it },
@@ -381,6 +398,7 @@ private fun RecurringRuleDialog(
                                     note = note.trim(),
                                     tags = joinTags(tags.parseTags()),
                                     bookId = bookId,
+                                    accountId = accountId,
                                     intervalUnit = unit,
                                     intervalValue = n,
                                     startDate = if (rule != null) startDate else minOf(startDate, nextDate),

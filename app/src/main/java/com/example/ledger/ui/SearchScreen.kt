@@ -3,6 +3,8 @@ package com.example.ledger.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -37,7 +39,10 @@ import java.util.Locale
 fun SearchScreen(vm: AppViewModel, nav: NavHostController) {
     val recs by vm.records.collectAsState()
     val catMap by vm.categoryMap.collectAsState()
+    val accounts by vm.accounts.collectAsState()
     var query by rememberSaveable { mutableStateOf("") }
+    /** -1=全部账户，0=未指定账户，>0=指定账户 */
+    var filterAccountId by rememberSaveable { mutableLongStateOf(-1L) }
     var selectMode by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf(emptySet<Long>()) }
     val focusRequester = remember { FocusRequester() }
@@ -47,25 +52,31 @@ fun SearchScreen(vm: AppViewModel, nav: NavHostController) {
 
     // 预建搜索索引：只在账单/分类变化时做一次字符串拼接，输入时不再逐条格式化金额和查分类。
     // 过滤放到 Default 调度器，输入文字不会被结果计算阻塞，做到「字先出、结果随即出」。
-    val searchIndex = remember(recs, catMap) {
+    val searchIndex = remember(recs, catMap, accounts) {
         recs.map { r ->
             val cat = catMap[r.categoryId]
+            val acc = accounts.firstOrNull { it.id == r.accountId }
             val text = buildString {
                 append(cat?.name.orEmpty()).append(' ')
                 append(r.note).append(' ')
                 // 标签同时以「#标签」和裸标签名入索引，输入「#出差」或「出差」都能命中
                 r.tagList().forEach { tag -> append('#').append(tag).append(' ').append(tag).append(' ') }
+                append(acc?.name.orEmpty()).append(' ')
                 append(money(r.amount)).append(' ')
                 append(r.amount.toString())
             }.lowercase(Locale.ROOT)
             r to text
         }
     }
-    val results by produceState(emptyList<com.example.ledger.data.RecordEntity>(), query, searchIndex) {
+    val results by produceState(emptyList<com.example.ledger.data.RecordEntity>(),
+        query, searchIndex, filterAccountId) {
         val q = query.trim().lowercase(Locale.ROOT)
-        value = if (q.isBlank()) emptyList()
+        value = if (q.isBlank() && filterAccountId < 0) emptyList()
         else withContext(Dispatchers.Default) {
-            searchIndex.filter { it.second.contains(q) }.map { it.first }
+            searchIndex.filter { (r, text) ->
+                (filterAccountId < 0 || r.accountId == filterAccountId) &&
+                    (q.isBlank() || text.contains(q))
+            }.map { it.first }
         }
     }
 
@@ -120,7 +131,7 @@ fun SearchScreen(vm: AppViewModel, nav: NavHostController) {
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    label = { Text("搜索分类 / 备注 / 标签 / 金额") },
+                    label = { Text("搜索分类 / 备注 / 标签 / 账户 / 金额") },
                     leadingIcon = { Icon(Icons.Filled.Search, null) },
                     singleLine = true,
                     keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = ImeAction.Search),
@@ -130,11 +141,26 @@ fun SearchScreen(vm: AppViewModel, nav: NavHostController) {
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
                         .focusRequester(focusRequester)
                 )
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val chips = listOf(-1L to "全部账户", 0L to "未指定账户") +
+                        accounts.filter { !it.hidden }.map { it.id to "${it.displayIcon}${it.name}" }
+                    chips.forEach { (id, label) ->
+                        FilterChip(
+                            selected = filterAccountId == id,
+                            onClick = { filterAccountId = id },
+                            label = { Text(label, style = MaterialTheme.typography.labelMedium) }
+                        )
+                    }
+                }
             }
             LazyColumn(Modifier.fillMaxSize()) {
-                if (query.isBlank()) {
+                if (query.isBlank() && filterAccountId < 0) {
                     item {
-                        Text("输入关键词搜索账单（分类、备注、标签、金额）",
+                        Text("输入关键词或选择账户筛选账单",
                             modifier = Modifier.fillMaxWidth().padding(32.dp),
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                             color = MaterialTheme.colorScheme.outline)
@@ -153,6 +179,7 @@ fun SearchScreen(vm: AppViewModel, nav: NavHostController) {
                                 CompactBillRow(
                                     rec = rec,
                                     cat = catMap[rec.categoryId],
+                                    accountLabel = accountShortLabel(accounts, rec.accountId),
                                     selected = selected.contains(rec.id),
                                     selectMode = selectMode,
                                     onSelect = { toggleSelect(rec.id) },

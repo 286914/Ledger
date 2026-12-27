@@ -1,6 +1,8 @@
 package com.example.ledger.mcp
 
 import android.util.Log
+import com.example.ledger.data.AccountEntity
+import com.example.ledger.data.AccountType
 import com.example.ledger.data.Category
 import com.example.ledger.data.CsvUtil
 import com.example.ledger.data.DEFAULT_BOOK_ID
@@ -45,7 +47,8 @@ import java.time.ZoneId
  */
 class McpServer(
     private val dao: LedgerDao,
-    private val configProvider: () -> McpConfig
+    private val configProvider: () -> McpConfig,
+    private val defaultAccountIdProvider: () -> Long = { 0L }
 ) {
     companion object {
         private const val TAG = "McpServer"
@@ -307,7 +310,8 @@ class McpServer(
                     "并以工具返回的文字内容为唯一事实依据，禁止编造、猜测或使用示例数据。" +
                     "用户问“账单/消费记录/花了多少钱/最近支出”时用 list_records 或 query_bills；" +
                     "问“物品/东西/记物/买了什么”时用 list_items 或 query_items；" +
-                    "问“本月统计/总收入/总支出”时用 get_stats。" +
+                    "问“本月统计/总收入/总支出”时用 get_stats；" +
+                    "问“账户/资产/净资产/负债/余额”时用 list_accounts 或 get_assets。" +
                     "时间范围未说明时查询全部（不要默认只查最近几天）；需要限制时用 days 参数。" +
                     "金额单位均为人民币元。"
             )
@@ -350,7 +354,10 @@ class McpServer(
                         .put("amount", prop("number", "金额，正数，如 68.5"))
                         .put("type", prop("string", "类型：expense=支出，income=收入", typeEnum))
                         .put("category", prop("string", "分类名称，如 餐饮/交通/工资；不存在时会自动创建"))
+                        .put("account", prop("string", "收支账户名称，如 支付宝/银行卡/信用卡；不填则用默认账户，不存在时会自动创建"))
                         .put("note", prop("string", "备注，可选"))
+                        .put("excludeFromStats", prop("boolean", "不计入收支统计，可选，默认 false；仍计入账户余额"))
+                        .put("excludeFromBudget", prop("boolean", "不计入月度预算，可选，默认 false"))
                         .put("date", prop("string", "日期时间，格式 yyyy-MM-dd 或 yyyy-MM-dd HH:mm；不填则用当前时间")),
                     JSONArray().put("amount").put("type").put("category")
                 )
@@ -387,6 +394,18 @@ class McpServer(
                     "get_stats", "查看收支统计（总收入、总支出、按分类汇总）",
                     JSONObject().put("period", prop("string", "统计周期：month=本月，year=今年，all=全部", periodEnum)),
                     JSONArray()
+                )
+            )
+            .put(
+                tool(
+                    "list_accounts", "列出所有收支账户及当前余额（含资产与负债账户）",
+                    JSONObject(), JSONArray()
+                )
+            )
+            .put(
+                tool(
+                    "get_assets", "查看资产总览：总资产、总负债、净资产以及各账户余额",
+                    JSONObject(), JSONArray()
                 )
             )
             .put(
@@ -492,6 +511,8 @@ class McpServer(
                 "list_records", "query_bills" -> toolListRecords(args)
                 "delete_record" -> toolDeleteRecord(args)
                 "get_stats" -> toolGetStats(args)
+                "list_accounts" -> toolListAccounts()
+                "get_assets" -> toolGetAssets()
                 "list_categories" -> toolListCategories()
                 "add_category" -> toolAddCategory(args)
                 "export_csv" -> toolExportCsv()
@@ -535,10 +556,42 @@ class McpServer(
         }
         val timestamp = parseDate(args.optString("date", "")) ?: System.currentTimeMillis()
         val note = args.optString("note", "").take(120)
+        val accountName = args.optString("account", "").trim()
+        val accountId = resolveAccountId(accountName)
         val id = dao.addRecord(
-            RecordEntity(0, amount, type, cat.id, note, timestamp, com.example.ledger.data.DEFAULT_BOOK_ID, com.example.ledger.data.RecordSource.MCP)
+            RecordEntity(
+                id = 0, amount = amount, type = type, categoryId = cat.id, note = note,
+                timestamp = timestamp, bookId = DEFAULT_BOOK_ID, source = RecordSource.MCP,
+                accountId = accountId,
+                excludeFromStats = args.optBoolean("excludeFromStats", false),
+                excludeFromBudget = args.optBoolean("excludeFromBudget", false)
+            )
         )
-        return "已添加账单 #$id：${if (type == 0) "支出" else "收入"} ¥${"%,.2f".format(Locale.CHINA, amount)}，分类「$catName」${if (note.isNotBlank()) "，备注：$note" else ""}，时间 ${fmt.format(Date(timestamp))}"
+        val accText = dao.accountById(accountId)?.let { "，账户「${it.name}」" } ?: ""
+        val excludeText = listOfNotNull(
+            if (args.optBoolean("excludeFromStats", false)) "不计入收支" else null,
+            if (args.optBoolean("excludeFromBudget", false)) "不计入预算" else null
+        ).takeIf { it.isNotEmpty() }?.let { "，${it.joinToString("、")}" } ?: ""
+        return "已添加账单 #$id：${if (type == 0) "支出" else "收入"} ¥${"%,.2f".format(Locale.CHINA, amount)}，分类「$catName」$accText$excludeText${if (note.isNotBlank()) "，备注：$note" else ""}，时间 ${fmt.format(Date(timestamp))}"
+    }
+
+    /** 按账户名查找或自动创建；未指定时使用默认账户（不存在则 0=未指定） */
+    private suspend fun resolveAccountId(name: String): Long {
+        val accounts = dao.allAccountsOnce()
+        if (name.isBlank()) {
+            val def = defaultAccountIdProvider()
+            return accounts.firstOrNull { it.id == def }?.id ?: 0L
+        }
+        accounts.firstOrNull { it.name.equals(name, ignoreCase = true) }?.let { return it.id }
+        val t = AccountType.guess(name)
+        return dao.addAccount(
+            AccountEntity(
+                name = name.take(40),
+                type = t,
+                kind = AccountType.guessKind(name),
+                sortOrder = accounts.size
+            )
+        )
     }
 
     private suspend fun toolListRecords(args: JSONObject): String {
@@ -551,6 +604,7 @@ class McpServer(
         val days = args.optInt("days", 0)
         val cutoff = if (days > 0) System.currentTimeMillis() - days * 86_400_000L else Long.MIN_VALUE
         val cats = dao.allCategoriesOnce()
+        val accounts = dao.allAccountsOnce()
         val recs = dao.allRecordsOnce()
             .filter { it.timestamp >= cutoff }
             .filter { typeFilter == -1 || it.type == typeFilter }
@@ -560,7 +614,13 @@ class McpServer(
         val sb = StringBuilder("共找到 ${recs.size} 笔账单：\n")
         recs.forEach { r ->
             val catName = cats.find { it.id == r.categoryId }?.name ?: "已删除分类"
-            sb.append("#${r.id} ${fmt.format(Date(r.timestamp))} ${if (r.type == 0) "支出" else "收入"} ¥${"%,.2f".format(Locale.CHINA, r.amount)} [$catName] ${r.note}\n")
+            val accName = accounts.firstOrNull { it.id == r.accountId }?.name?.let { " {$it}" } ?: ""
+            val tagText = if (r.tags.isNotBlank()) " #${r.tags}" else ""
+            val excludeText = buildString {
+                if (r.excludeFromStats) append(" [不计入收支]")
+                if (r.excludeFromBudget) append(" [不计入预算]")
+            }
+            sb.append("#${r.id} ${fmt.format(Date(r.timestamp))} ${if (r.type == 0) "支出" else "收入"} ¥${"%,.2f".format(Locale.CHINA, r.amount)} [$catName]$accName$tagText$excludeText ${r.note}\n")
         }
         return sb.toString().trimEnd()
     }
@@ -617,6 +677,69 @@ class McpServer(
         return sb.toString().trimEnd()
     }
 
+    /** 账户展示余额：初始余额 + 收入 - 支出 - 转出 + 转入 + 余额调整 */
+    private suspend fun accountDisplayBalances(): Map<Long, Double> {
+        val accounts = dao.allAccountsOnce()
+        val recs = dao.allRecordsOnce()
+        val transfers = dao.allTransfersOnce()
+        val adjustments = dao.allBalanceAdjustmentsOnce()
+        return accounts.associate { a ->
+            val recDelta = recs.filter { it.accountId == a.id }.sumOf { r ->
+                if (r.type == 1) r.amount else -r.amount
+            }
+            val transferDelta = transfers.sumOf { t ->
+                when (t.toAccountId) {
+                    a.id -> t.amount
+                    else -> if (t.fromAccountId == a.id) -t.amount else 0.0
+                }
+            }
+            val adjustDelta = adjustments.filter { it.accountId == a.id }.sumOf { it.delta }
+            val signed = a.signedInitial + recDelta + transferDelta + adjustDelta
+            a.id to if (a.kind == 1) -signed else signed
+        }
+    }
+
+    private suspend fun toolListAccounts(): String {
+        val accounts = dao.allAccountsOnce()
+        if (accounts.isEmpty()) return "暂无账户。"
+        val balances = accountDisplayBalances()
+        val sb = StringBuilder("账户列表（ID / 名称 / 类型 / 余额）：\n")
+        accounts.forEach { a ->
+            val bal = (balances[a.id] ?: 0.0).let { if (kotlin.math.abs(it) < 0.005) 0.0 else it }
+            val label = if (a.kind == 1) "欠款 ¥${"%,.2f".format(Locale.CHINA, bal)}"
+                        else "余额 ¥${"%,.2f".format(Locale.CHINA, bal)}"
+            val hidden = if (a.hidden) "（已隐藏）" else ""
+            sb.append("${a.id} / ${a.name} / ${AccountType.label(a.type)}$hidden / $label\n")
+        }
+        return sb.toString().trimEnd()
+    }
+
+    private suspend fun toolGetAssets(): String {
+        val accounts = dao.allAccountsOnce().filter { !it.hidden }
+        val balances = accountDisplayBalances()
+        var totalAssets = 0.0
+        var totalLiabilities = 0.0
+        accounts.forEach { a ->
+            val bal = (balances[a.id] ?: 0.0).let { if (kotlin.math.abs(it) < 0.005) 0.0 else it }
+            if (a.kind == 1) totalLiabilities += kotlin.math.abs(bal)
+            else if (bal > 0) totalAssets += bal
+        }
+        val sb = StringBuilder("资产总览：\n")
+        sb.append("总资产：¥${"%,.2f".format(Locale.CHINA, totalAssets)}\n")
+        sb.append("总负债：¥${"%,.2f".format(Locale.CHINA, totalLiabilities)}\n")
+        sb.append("净资产：¥${"%,.2f".format(Locale.CHINA, totalAssets - totalLiabilities)}\n")
+        if (accounts.isNotEmpty()) {
+            sb.append("账户明细：\n")
+            accounts.forEach { a ->
+                val bal = (balances[a.id] ?: 0.0).let { if (kotlin.math.abs(it) < 0.005) 0.0 else it }
+                val label = if (a.kind == 1) "欠款 ¥${"%,.2f".format(Locale.CHINA, bal)}"
+                            else "余额 ¥${"%,.2f".format(Locale.CHINA, bal)}"
+                sb.append("  ${a.displayIcon} ${a.name}：$label\n")
+            }
+        }
+        return sb.toString().trimEnd()
+    }
+
     private suspend fun toolListCategories(): String {
         val cats = dao.allCategoriesOnce().sortedWith(compareBy({ it.type }, { it.sortOrder }))
         if (cats.isEmpty()) return "暂无分类。"
@@ -643,7 +766,13 @@ class McpServer(
     }
 
     private suspend fun toolExportCsv(): String {
-        val csv = CsvUtil.serialize(dao.allCategoriesOnce(), dao.allRecordsOnce())
+        val csv = CsvUtil.serialize(
+            dao.allCategoriesOnce(),
+            dao.allRecordsOnce(),
+            accounts = dao.allAccountsOnce(),
+            transfers = dao.allTransfersOnce(),
+            adjustments = dao.allBalanceAdjustmentsOnce()
+        )
         return "CSV 备份（共 ${dao.allRecordsOnce().size} 笔账单）：\n$csv"
     }
 

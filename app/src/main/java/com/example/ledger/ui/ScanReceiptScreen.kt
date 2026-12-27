@@ -1,7 +1,6 @@
 package com.example.ledger.ui
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -42,11 +41,8 @@ fun ScanReceiptScreen(vm: AppViewModel, nav: NavHostController) {
     var hint by remember { mutableStateOf<String?>(null) }
     val draft = rememberBillDraftState()
 
-    fun decode(uri: Uri): Bitmap? = try {
-        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
-    } catch (e: Exception) {
-        null
-    }
+    fun decode(uri: Uri): Bitmap? =
+        com.example.ledger.data.ImageStorage.decodeUri(context, uri)
 
     fun recognize(bitmap: Bitmap, sourceUri: Uri? = null, source: Int = com.example.ledger.data.RecordSource.SCAN) {
         preview = bitmap
@@ -93,7 +89,11 @@ fun ScanReceiptScreen(vm: AppViewModel, nav: NavHostController) {
     }
 
     fun startCamera() {
-        val dir = File(context.cacheDir, "images").apply { mkdirs() }
+        val dir = File(context.cacheDir, "images").apply {
+            mkdirs()
+            // 每次拍照前清掉上一张临时照片，避免同一会话多次拍照累积缓存
+            runCatching { listFiles()?.forEach { runCatching { it.delete() } } }
+        }
         val file = File(dir, "receipt-${System.currentTimeMillis()}.jpg")
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         cameraUri = uri

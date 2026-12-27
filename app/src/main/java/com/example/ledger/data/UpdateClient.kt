@@ -20,12 +20,12 @@ import java.net.URL
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Locale
-import java.util.TimeZone
 
 /**
- * GitHub 自更新客户端（零新增依赖：HttpURLConnection + org.json）。
+ * 双源自更新客户端（零新增依赖：HttpURLConnection + org.json）。
  *
- * - [fetchLatest]：读取公开仓库 286914/Ledger 的最新 Release。
+ * - [fetchLatest]：优先读取国内 Gitee 仓库 a286914/Ledger 的最新 Release，失败/无包时回退 GitHub 286914/Ledger。
+ *   两个平台的 Release API 返回结构一致（tag_name / body / assets[].browser_download_url）。
  * - 版本比较：解析 tag 中的数字段（如 v0.0.2 / 0.0.2-rc3）与当前 versionName 比较。
  * - 增量更新：Release 里若附带 [patchAssetName] 命名的差分包，则下载差分包并用旧 APK 合成；
  *   否则回退全量下载 APK。差分包格式见 make_patch.py / [applyPatch]。
@@ -33,6 +33,12 @@ import java.util.TimeZone
  */
 object UpdateClient {
     private const val TAG = "UpdateClient"
+    const val SOURCE_GITEE = "Gitee"
+    const val SOURCE_GITHUB = "GitHub"
+    private const val GITEE_OWNER = "a286914"
+    private const val GITEE_REPO = "Ledger"
+    const val GITEE_API_LATEST = "https://gitee.com/api/v5/repos/$GITEE_OWNER/$GITEE_REPO/releases/latest"
+    const val GITEE_API_RELEASES = "https://gitee.com/api/v5/repos/$GITEE_OWNER/$GITEE_REPO/releases"
     private const val OWNER = "286914"
     private const val REPO = "Ledger"
     const val API_LATEST = "https://api.github.com/repos/$OWNER/$REPO/releases/latest"
@@ -46,7 +52,8 @@ object UpdateClient {
         val body: String,
         val htmlUrl: String,
         val publishedAt: String,
-        val assets: List<Asset>
+        val assets: List<Asset>,
+        val source: String = SOURCE_GITHUB
     ) {
         data class Asset(val name: String, val size: Long, val downloadUrl: String)
     }
@@ -56,32 +63,51 @@ object UpdateClient {
     /** 差分包命名约定：patch-{当前versionCode}-to-{目标版本}.bin，客户端按当前 code 匹配。 */
     fun patchAssetName(currentVersionCode: Int): String = "patch-$currentVersionCode.bin"
 
-    /** 读取最新 Release（公开仓库，无需 Token）。 */
+    /** 读取最新 Release（公开仓库，无需 Token）：Gitee 优先，失败或无安装包时回退 GitHub。 */
     suspend fun fetchLatest(): ReleaseInfo = withContext(Dispatchers.IO) {
-        try {
-            val text = get(API_LATEST)
-            parseRelease(JSONObject(text))
-        } catch (e: UpdateException) {
-            throw e
-        } catch (e: Exception) {
-            throw UpdateException(mapError(e))
+        val errors = mutableListOf<String>()
+        val endpoints = listOf(
+            Triple(SOURCE_GITEE, GITEE_API_LATEST, "application/json"),
+            Triple(SOURCE_GITHUB, API_LATEST, "application/vnd.github+json")
+        )
+        for ((source, endpoint, accept) in endpoints) {
+            try {
+                val text = get(endpoint, accept)
+                val info = parseRelease(JSONObject(text), source)
+                if (info.tag.isNotBlank() && info.assets.isNotEmpty()) {
+                    Log.i(TAG, "latest release from $source: ${info.tag}")
+                    return@withContext info
+                }
+                errors += "$source 暂无发行版附件"
+            } catch (e: Exception) {
+                errors += mapError(e)
+            }
         }
+        throw UpdateException(errors.distinct().joinToString("；"))
     }
 
-    /** 读取全部 Release（用于更新页展示历史功能）。 */
+    /** 读取全部 Release（用于更新页展示历史功能）：Gitee 优先，为空时回退 GitHub。 */
     suspend fun fetchReleases(limit: Int = 10): List<ReleaseInfo> = withContext(Dispatchers.IO) {
-        try {
-            val text = get("$API_RELEASES?per_page=$limit")
-            val arr = JSONArray(text)
-            (0 until arr.length()).map { parseRelease(arr.getJSONObject(it)) }
-        } catch (e: UpdateException) {
-            throw e
-        } catch (e: Exception) {
-            throw UpdateException(mapError(e))
+        val errors = mutableListOf<String>()
+        val endpoints = listOf(
+            Triple(SOURCE_GITEE, "$GITEE_API_RELEASES?per_page=$limit", "application/json"),
+            Triple(SOURCE_GITHUB, "$API_RELEASES?per_page=$limit", "application/vnd.github+json")
+        )
+        for ((source, endpoint, accept) in endpoints) {
+            try {
+                val arr = JSONArray(get(endpoint, accept))
+                if (arr.length() > 0) {
+                    return@withContext (0 until arr.length()).map { parseRelease(arr.getJSONObject(it), source) }
+                }
+                errors += "$source 暂无发行版"
+            } catch (e: Exception) {
+                errors += mapError(e)
+            }
         }
+        throw UpdateException(errors.distinct().joinToString("；"))
     }
 
-    private fun parseRelease(obj: JSONObject): ReleaseInfo {
+    private fun parseRelease(obj: JSONObject, source: String): ReleaseInfo {
         val assetsArr = obj.optJSONArray("assets")
         val list = mutableListOf<ReleaseInfo.Asset>()
         if (assetsArr != null) {
@@ -96,13 +122,21 @@ object UpdateClient {
                 )
             }
         }
+        val tag = obj.optString("tag_name")
+        // Gitee Release 接口不返回 html_url / published_at，这里做兜底，避免更新页链接为空、日期空白
+        val htmlUrl = obj.optString("html_url").ifBlank {
+            if (source == SOURCE_GITEE && tag.isNotBlank())
+                "https://gitee.com/$GITEE_OWNER/$GITEE_REPO/releases/tag/$tag" else ""
+        }
+        val publishedAt = obj.optString("published_at").ifBlank { obj.optString("created_at") }
         return ReleaseInfo(
-            tag = obj.optString("tag_name"),
+            tag = tag,
             name = obj.optString("name"),
             body = obj.optString("body", ""),
-            htmlUrl = obj.optString("html_url"),
-            publishedAt = obj.optString("published_at"),
-            assets = list
+            htmlUrl = htmlUrl,
+            publishedAt = publishedAt,
+            assets = list,
+            source = source
         )
     }
 
@@ -163,6 +197,10 @@ object UpdateClient {
         onProgress: (Int) -> Unit
     ): File = withContext(Dispatchers.IO) {
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+        // 清掉历史更新包/差分包，避免每次检查更新都累积几 MB 缓存
+        runCatching {
+            dir.listFiles()?.filter { it.name != fileName }?.forEach { runCatching { it.delete() } }
+        }
         val outFile = File(dir, fileName)
         var conn: HttpURLConnection? = null
         try {
@@ -322,13 +360,13 @@ object UpdateClient {
     fun needInstallPermission(context: Context): Boolean =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()
 
-    private fun get(endpoint: String): String {
+    private fun get(endpoint: String, accept: String = "application/vnd.github+json"): String {
         var conn: HttpURLConnection? = null
         try {
             conn = URL(endpoint).openConnection() as HttpURLConnection
             conn.connectTimeout = CONNECT_TIMEOUT
             conn.readTimeout = READ_TIMEOUT
-            conn.setRequestProperty("Accept", "application/vnd.github+json")
+            conn.setRequestProperty("Accept", accept)
             conn.setRequestProperty("User-Agent", "Ledger-Updater")
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
@@ -343,19 +381,18 @@ object UpdateClient {
 
     private fun mapError(e: Throwable): String = when (e) {
         is java.net.SocketTimeoutException -> "连接超时，检查网络后重试"
-        is java.net.UnknownHostException -> "无法连接 GitHub，检查网络"
+        is java.net.UnknownHostException -> "无法连接更新服务器，检查网络"
         is javax.net.ssl.SSLException -> "HTTPS 证书校验失败，检查手机时间"
         is java.io.IOException -> "网络错误：${e.message ?: e.javaClass.simpleName}"
         else -> e.message ?: "检查更新失败"
     }
 
-    /** 格式化发布时间用于展示。 */
+    /** 格式化发布时间用于展示（兼容 GitHub 的 UTC Z 与 Gitee 的 +08:00 偏移）。 */
     fun formatPublished(raw: String): String {
+        if (raw.length < 10) return raw
         return try {
-            val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.CHINA).apply {
-                timeZone = TimeZone.getTimeZone("UTC")
-            }
-            val d = fmt.parse(raw)
+            val clean = raw.replace("Z", "+0000").replace(Regex("([+-]\\d{2}):(\\d{2})$"), "$1$2")
+            val d = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", Locale.CHINA).parse(clean)
             if (d != null) SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(d) else raw.take(10)
         } catch (e: Exception) {
             raw.take(10)

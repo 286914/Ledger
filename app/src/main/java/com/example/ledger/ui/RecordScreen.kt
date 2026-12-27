@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Attachment
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Wallet
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -59,6 +60,7 @@ fun RecordScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
     val cats by vm.categories.collectAsState()
     val allRecords by vm.allRecords.collectAsState()
     val books by vm.books.collectAsState()
+    val accounts by vm.accounts.collectAsState()
     val scope = rememberCoroutineScope()
     val existing = remember(id, allRecords) { allRecords.find { it.id == id } }
 
@@ -72,6 +74,7 @@ fun RecordScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
     val tagHistory by vm.tagHistory.collectAsState()
     var timestamp by remember { mutableLongStateOf(existing?.timestamp ?: System.currentTimeMillis()) }
     var bookId by remember { mutableLongStateOf(existing?.bookId ?: vm.currentBookId.value) }
+    var accountId by remember { mutableLongStateOf(existing?.accountId ?: vm.effectiveDefaultAccountId()) }
     var source by remember { mutableIntStateOf(existing?.source ?: RecordSource.MANUAL) }
     var showDate by remember { mutableStateOf(false) }
     var bookPicker by remember { mutableStateOf(false) }
@@ -140,12 +143,14 @@ fun RecordScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
                 vm.addRecordWithItem(
                     type, selectedCat, value, note.trim(), timestamp,
                     bookId = bookId, source = source, imageUri = pendingUri,
-                    itemName = itemName.trim(), itemCategoryId = itemCatId, tags = tags
+                    itemName = itemName.trim(), itemCategoryId = itemCatId, tags = tags,
+                    accountId = accountId
                 )
             } else {
                 vm.addRecord(
                     type, selectedCat, value, note.trim(), timestamp,
-                    bookId = bookId, source = source, imageUri = pendingUri, tags = tags
+                    bookId = bookId, source = source, imageUri = pendingUri, tags = tags,
+                    accountId = accountId
                 )
             }
         } else {
@@ -153,7 +158,7 @@ fun RecordScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
             existing?.copy(
                 type = type, categoryId = selectedCat, amount = value,
                 note = note.trim(), timestamp = timestamp, bookId = bookId, source = source,
-                tags = joinTags(tags.parseTags())
+                tags = joinTags(tags.parseTags()), accountId = accountId
             )?.let { vm.updateRecord(it) }
         }
         if (again && id == 0L) {
@@ -286,6 +291,29 @@ fun RecordScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
                 }
             }
 
+            // 资金划转引导：提现/还款/账户间划转不是收支，点到资产页用「转账」记录
+            Surface(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { nav.navigate("assets") },
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Filled.Info, null, Modifier.size(15.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "提现、还款、账户间划转请到「资产 → 转账」记录，避免重复计入收支",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
             // 账单信息卡
             WhiteCard(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -346,6 +374,8 @@ fun RecordScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
                     NoteEditRow(note, placeholder = "点击添加备注",
                         onSave = { note = it })
                     TagEditRow(tags, tagHistory, onSave = { tags = it })
+                    AccountSelectorRow(accountId, accounts, onSelect = { accountId = it },
+                        onManage = { nav.navigate("assets") })
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         InfoChip(Icons.Filled.CalendarMonth,
                             "${dateFmt.format(Date(timestamp))} ${timeFmt.format(Date(timestamp))}") {

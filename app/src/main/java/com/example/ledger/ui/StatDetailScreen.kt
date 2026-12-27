@@ -35,6 +35,7 @@ fun StatDetailScreen(
 ) {
     val cats by vm.categories.collectAsState()
     val catMap by vm.categoryMap.collectAsState()
+    val accounts by vm.accounts.collectAsState()
     val simpleCategoryLabels by vm.simpleCategoryLabels.collectAsState()
     val allRecs by vm.allRecords.collectAsState()
     val cat = catMap[categoryId]
@@ -47,7 +48,8 @@ fun StatDetailScreen(
         setOf(cat.id) + cats.filter { it.parentId == cat.id }.map { it.id }
     } else setOf(categoryId)
     val list = recs.filter {
-        it.categoryId in catIds && it.type == type && it.timestamp >= from && it.timestamp < to
+        it.categoryId in catIds && it.type == type && it.timestamp >= from && it.timestamp < to &&
+            !it.excludeFromStats
     }.sortedByDescending { it.timestamp }
     val total = list.sumOf { it.amount }
 
@@ -144,6 +146,7 @@ fun StatDetailScreen(
                             CompactBillRow(
                                 rec = rec,
                                 cat = recCat,
+                                accountLabel = accountShortLabel(accounts, rec.accountId),
                                 label = label,
                                 selected = selected.contains(rec.id),
                                 selectMode = selectMode,

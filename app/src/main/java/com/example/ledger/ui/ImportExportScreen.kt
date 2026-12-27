@@ -460,7 +460,7 @@ fun ImportBillsScreen(vm: AppViewModel, nav: NavHostController) {
                     append("✅ ${if (replace) "覆盖" else "追加"}导入完成：账单 ${r.records} 笔")
                     if (r.categoriesAdded > 0) append("\n新建一级分类 ${r.categoriesAdded} 个")
                     if (r.subcategoriesAdded > 0) append("\n新建二级分类 ${r.subcategoriesAdded} 个")
-                    if (r.skipped > 0) append("\n跳过转账等 ${r.skipped} 笔")
+                    if (r.skipped > 0) append("\n跳过转账等 ${r.skipped} 笔；如需同步账户余额，请到资产页补记转账或调整余额")
                     if (r.errors > 0) append("\n有误 ${r.errors} 条（未导入）")
                     append("\n来源：${r.platform}")
                 }
@@ -691,7 +691,7 @@ private fun ImportPreviewDialog(
                         append("解析：共 $totalParsed 笔")
                         if (preview.errors > 0) append("，其中 ${preview.errors} 条有误")
                         else append("，全部有效")
-                        if (preview.skipped > 0) append("\n已跳过转账等 ${preview.skipped} 笔（不计入有效账单）")
+                        if (preview.skipped > 0) append("\n已跳过转账等 ${preview.skipped} 笔（不计入有效账单）\n如需同步账户余额，请到资产页补记转账或调整余额")
                     },
                     style = MaterialTheme.typography.bodyMedium
                 )

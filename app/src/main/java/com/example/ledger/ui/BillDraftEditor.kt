@@ -35,6 +35,7 @@ class BillDraftState {
     var goodsDesc by mutableStateOf("")   // 商品说明（识别自「商品说明」行，供规则双条件匹配）
     var note by mutableStateOf("")        // 最终写入账单的备注（命中规则时按 noteMode 自动填写）
     var tags by mutableStateOf("")        // 账单标签（逗号分隔）
+    var accountId by mutableLongStateOf(0L) // 收支账户 id（0=未指定）
     var noteFromRule by mutableStateOf(false)
     var noteUserEdited by mutableStateOf(false)
     var catId by mutableLongStateOf(0L)
@@ -109,6 +110,10 @@ fun BillDraftEditor(
 ) {
     var showDateTime by remember { mutableStateOf(false) }
     var showCategoryPicker by remember { mutableStateOf(false) }
+    val accounts by vm.accounts.collectAsState()
+    LaunchedEffect(Unit) {
+        if (draft.accountId == 0L) draft.accountId = vm.effectiveDefaultAccountId()
+    }
     var pickerType by remember { mutableIntStateOf(draft.type) }
     var quickAddParent by remember { mutableStateOf<Long?>(null) }
     // 新增分类后按名称自动选中（新 id 由数据库生成）
@@ -216,6 +221,8 @@ fun BillDraftEditor(
             ) { pickerType = draft.type; showCategoryPicker = true }
 
             TagEditRow(draft.tags, tagHistory, onSave = { draft.tags = it })
+            AccountSelectorRow(draft.accountId, accounts, onSelect = { draft.accountId = it },
+                onManage = nav?.let { { it.navigate("assets") } })
 
             LaunchedEffect(draft.type, cats) {
                 val valid = cats.filter { it.type == draft.type }
@@ -336,14 +343,15 @@ fun BillDraftEditor(
                     type = draft.type, categoryId = draft.catId, amount = amountValue,
                     note = finalNote, timestamp = draft.timestamp,
                     bookId = draft.bookId, source = draft.source, imageUri = imageToSave,
-                    itemName = itemName, itemCategoryId = draft.itemCatId, tags = draft.tags
+                    itemName = itemName, itemCategoryId = draft.itemCatId, tags = draft.tags,
+                    accountId = draft.accountId
                 )
             } else {
                 vm.addRecord(
                     type = draft.type, categoryId = draft.catId, amount = amountValue,
                     note = finalNote, timestamp = draft.timestamp,
                     bookId = draft.bookId, source = draft.source, imageUri = imageToSave,
-                    tags = draft.tags
+                    tags = draft.tags, accountId = draft.accountId
                 )
             }
             Toast.makeText(

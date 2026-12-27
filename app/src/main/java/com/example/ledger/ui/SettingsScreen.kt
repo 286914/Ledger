@@ -32,7 +32,7 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController, themeMode: Int) {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = androidx.compose.ui.graphics.Color.Transparent),
-                title = { Text("设置") }
+                title = { Text("我的") }
             )
         }
     ) { pad ->
@@ -42,6 +42,35 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController, themeMode: Int) {
                 .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = mainBottomSpace()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // ---------- 资产入口 ----------
+            val summary by vm.assetSummary.collectAsState()
+            Surface(
+                Modifier.fillMaxWidth().clickable { nav.navigate("assets") },
+                color = MaterialTheme.colorScheme.surface,
+                shape = MaterialTheme.shapes.medium
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Filled.AccountBalanceWallet, null, Modifier.size(24.dp),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("资产", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            "净资产 ¥${fmtAsset(summary.netWorth)}  ·  总资产 ¥${fmtAsset(summary.totalAssets)}" +
+                                if (summary.totalLiabilities > 0) "  ·  负债 ¥${fmtAsset(summary.totalLiabilities)}" else "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Icon(Icons.Filled.ChevronRight, null, tint = MaterialTheme.colorScheme.outline)
+                }
+            }
+
             // ---------- 外观 ----------
             SectionTitle("外观")
             Surface(

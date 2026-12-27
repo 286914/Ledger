@@ -61,6 +61,10 @@ class AppPrefs(context: Context) {
     fun monthlyBudget(): Double = sp.getFloat(KEY_MONTHLY_BUDGET, 0f).toDouble().coerceAtLeast(0.0)
     fun setMonthlyBudget(v: Double) = sp.edit().putFloat(KEY_MONTHLY_BUDGET, v.coerceAtLeast(0.0).toFloat()).apply()
 
+    /** 记账默认收支账户 id，0=不预设（未指定账户）；在「我的 → 资产」中修改后立即生效 */
+    fun defaultAccountId(): Long = sp.getLong(KEY_DEFAULT_ACCOUNT_ID, 0L)
+    fun setDefaultAccountId(v: Long) = sp.edit().putLong(KEY_DEFAULT_ACCOUNT_ID, v.coerceAtLeast(0L)).apply()
+
     // ---------- 应用密码保护 ----------
     /** 是否已设置应用启动密码 */
     fun hasAppPassword(): Boolean = appPasswordHash().isNotBlank()
@@ -121,7 +125,10 @@ class AppPrefs(context: Context) {
     fun tagHistory(): Set<String> = sp.getStringSet(KEY_TAG_HISTORY, emptySet()) ?: emptySet()
     fun rememberTags(tags: Collection<String>) {
         if (tags.isEmpty()) return
-        sp.edit().putStringSet(KEY_TAG_HISTORY, tagHistory() + tags.map { it.trim() }.filter { it.isNotEmpty() }).apply()
+        val merged = tagHistory() + tags.map { it.trim() }.filter { it.isNotEmpty() }
+        // 限制历史标签数量，避免长期批量导入让偏好文件无限膨胀
+        val limited = if (merged.size > 300) merged.sorted().take(300).toSet() else merged
+        sp.edit().putStringSet(KEY_TAG_HISTORY, limited).apply()
     }
 
     /** 覆盖历史标签集合（标签管理页新增/重命名/删除时使用） */
@@ -205,6 +212,7 @@ class AppPrefs(context: Context) {
         private const val KEY_AMOUNT_COLOR_MODE = "amount_color_mode"
         private const val KEY_SHOW_CALENDAR_LUNAR = "show_calendar_lunar"
         private const val KEY_MONTHLY_BUDGET = "monthly_budget"
+        private const val KEY_DEFAULT_ACCOUNT_ID = "default_account_id"
         private const val KEY_TAG_HISTORY = "tag_history"
         private const val KEY_APP_PASSWORD_HASH = "app_password_hash"
         private const val KEY_APP_PASSWORD_LENGTH = "app_password_length"
