@@ -27,8 +27,8 @@ import java.io.File
 
 /**
  * 检查更新 / 更新页面。
- * - 顶部：当前版本 + 「本次更新功能」（本地内置说明）。
- * - 检测到新版本：显示目标版本更新日志（GitHub Release body），可增量/全量下载并安装。
+ * - 顶部：当前版本 + 当前版本更新说明（本地内置说明，随版本维护）。
+ * - 检测到新版本：显示目标版本更新日志（Gitee / GitHub Release body），可增量/全量下载并安装。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -114,7 +114,7 @@ fun UpdateScreen(nav: NavHostController) {
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.outline)
                     HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                    Text("本次更新功能", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text("v$currentName 更新说明", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     CURRENT_FEATURES.forEach { line ->
                         Row(Modifier.padding(vertical = 2.dp)) {
                             Text("· ", color = MaterialTheme.colorScheme.primary)
@@ -308,14 +308,13 @@ fun UpdateScreen(nav: NavHostController) {
     }
 }
 
-/** 当前版本内置的功能说明（随版本手动维护）。 */
+/** 当前版本（v1.3.0）内置的功能说明，随版本手动维护，与 RELEASE_NOTES_v1.3.0.md 对齐。 */
 private val CURRENT_FEATURES = listOf(
-    "v1.2.0 正式版：新增密码保护（6 位数字密码、加盐哈希、自动锁定与防截屏）及指纹快速解锁",
-    "解锁页重新排布：锁图标避开摄像头挖孔，密码键盘居中偏下，开启指纹后下方直接识别",
-    "新增账单标签：淡蓝色椭圆胶囊、紧跟分类自动排布，支持明细搜索按标签检索",
-    "「更多设置 → 标签管理」支持新增、重命名、删除标签并同步更新账单与周期规则",
-    "新增分类精简、金额颜色、日历农历、明细页月度预算与周期记账",
-    "账单详情标签常驻可编辑；批量分类复用「选择账单分类」，批量日期复用日期时间选择器",
-    "有账单的日期只显示当日收支，日历农历仅显示在没有账单的日期",
-    "批量日期与日期时间选择器改为白色圆弧卡片底色，与整体风格统一"
+    "物品「额外费用」升级为多条明细：点击跳转独立管理页，可新增/编辑/删除，含费用说明、金额、类型（支出/收入）、日期时间与是否计入日均成本",
+    "费用口径：支出增加成本、收入冲减成本；日均成本按购买价 + 计入的费用净额（支出 − 收入）摊销，汇总区分支出合计/收入合计/净额",
+    "旧版单项额外费用自动迁移为一条明细并清零旧字段（Room v14），覆盖升级不丢数据",
+    "修复识图记账商家只识别出分店名的问题：完整保留「主体店名（分店名）」，去掉「外卖/配送」等业务前缀",
+    "物品列表日均展示与排序、物品详情汇总、MCP list_items 同步按新口径计算；删除物品连带清理费用明细",
+    "CSV 物品备份新增 extraFees 列并兼容旧备份，修复记物单独备份漏写费用明细的问题",
+    "修复「检查更新」页顶部说明停留在旧版的问题，标题标注当前版本号"
 )

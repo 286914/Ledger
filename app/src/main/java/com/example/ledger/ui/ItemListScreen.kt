@@ -56,6 +56,7 @@ fun ItemListScreen(
     val books by vm.books.collectAsState()
     val currentBook by vm.currentBook.collectAsState()
     val soonDays by vm.expirySoonDays.collectAsState()
+    val feeMap by vm.itemExtraFeeMap.collectAsState()
     val scope = rememberCoroutineScope()
     val appContext = LocalContext.current.applicationContext
     val prefs = remember { AppPrefs(appContext) }
@@ -105,7 +106,7 @@ fun ItemListScreen(
             item to text
         }
     }
-    val filtered = remember(searchIndex, query, filterCat, appliedFilter, sortField, sortAsc, itemCatMap) {
+    val filtered = remember(searchIndex, query, filterCat, appliedFilter, sortField, sortAsc, itemCatMap, feeMap) {
         val q = query.trim().lowercase(Locale.CHINA)
         val now = System.currentTimeMillis()
         val purchaseRange = quickDateRange(appliedFilter.purchaseRange, false, now)
@@ -133,7 +134,7 @@ fun ItemListScreen(
             }
             searchOk && catOk && dialogCatOk && statusOk && purchaseOk && expiryOk
         }
-        sortItems(result, sortField, sortAsc)
+        sortItems(result, sortField, sortAsc, feeMap)
     }
 
     // 显示方式：默认平铺 / 按一级分类分组 / 按状态分组
@@ -465,6 +466,7 @@ fun ItemListScreen(
                     items(list, key = { "item-${it.id}" }) { item ->
                         ItemRow(
                             item = item,
+                            extraFees = feeMap[item.id].orEmpty(),
                             cat = itemCatMap[item.categoryId],
                             soonDays = soonDays,
                             selected = item.id in selected,
@@ -621,7 +623,10 @@ private fun quickDateRange(range: Int, isExpiry: Boolean, now: Long): Pair<Long,
 }
 
 /** 按字段与方向排序物品 */
-private fun sortItems(list: List<ItemEntity>, field: Int, asc: Boolean): List<ItemEntity> {
+private fun sortItems(
+    list: List<ItemEntity>, field: Int, asc: Boolean,
+    feeMap: Map<Long, List<com.example.ledger.data.ItemExtraFeeEntity>> = emptyMap()
+): List<ItemEntity> {
     if (field == 0) return list
     // 空值（无到期日 / 无日均成本）无论升降序都沉底，避免降序时被 reversed 顶到最前
     val sorted = when (field) {
@@ -634,8 +639,8 @@ private fun sortItems(list: List<ItemEntity>, field: Int, asc: Boolean): List<It
             { if (asc) it.validityEndDate() else -it.validityEndDate() }
         ))
         6 -> list.sortedWith(compareBy(
-            { it.dailyCost() == null },
-            { (if (asc) 1 else -1) * (it.dailyCost() ?: 0.0) }
+            { it.dailyCost(feeMap[it.id].orEmpty()) == null },
+            { (if (asc) 1 else -1) * (it.dailyCost(feeMap[it.id].orEmpty()) ?: 0.0) }
         ))
         else -> list
     }
@@ -1259,6 +1264,7 @@ private fun CategoryChip(
 @Composable
 private fun ItemRow(
     item: ItemEntity,
+    extraFees: List<com.example.ledger.data.ItemExtraFeeEntity> = emptyList(),
     cat: com.example.ledger.data.ItemCategory?,
     soonDays: Int,
     selected: Boolean,
@@ -1344,7 +1350,7 @@ private fun ItemRow(
                     Text("×${item.quantity}", style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.outline)
                 }
-                item.dailyCost()?.let { daily ->
+                item.dailyCost(extraFees)?.let { daily ->
                     Text("日均 ${money(daily)}", style = MaterialTheme.typography.labelSmall,
                         color = billIncomeGreen)
                 }

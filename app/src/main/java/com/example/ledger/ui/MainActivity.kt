@@ -275,6 +275,9 @@ fun LedgerApp(vm: AppViewModel = viewModel()) {
                 composable("itemDetail/{id}") { back ->
                     ItemDetailScreen(vm, nav, back.arguments?.getString("id")?.toLongOrNull() ?: 0L)
                 }
+                composable("itemExtraFees/{itemId}") { back ->
+                    ItemExtraFeesScreen(vm, nav, back.arguments?.getString("itemId")?.toLongOrNull() ?: 0L)
+                }
                 composable("itemCategories") { ItemCategoryScreen(vm, nav) }
                 composable("itemStats") { ItemStatsScreen(vm, nav) }
                 composable("stats") { StatsScreen(vm, nav) }

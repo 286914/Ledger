@@ -39,6 +39,7 @@ import com.example.ledger.data.RecordEntity
 import com.example.ledger.data.ValidityType
 import com.example.ledger.data.ValidityUnit
 import com.example.ledger.data.dailyCost
+import com.example.ledger.data.extraFeeTotal
 import kotlinx.coroutines.launch
 import java.io.File
 import java.text.SimpleDateFormat
@@ -58,6 +59,8 @@ fun ItemDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
     val books by vm.books.collectAsState()
     val cats by vm.itemCategories.collectAsState()
     val soonDays by vm.expirySoonDays.collectAsState()
+    val feeMap by vm.itemExtraFeeMap.collectAsState()
+    val fees = feeMap[id].orEmpty()
     val item = remember(id, allItems) { allItems.find { it.id == id } }
     val context = LocalContext.current
     val dateFmt = remember { SimpleDateFormat("yyyy年M月d日", Locale.CHINA) }
@@ -178,11 +181,18 @@ fun ItemDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
                         displayText = if (cur.price > 0) money(cur.price) else "",
                         placeholder = "点击添加", numeric = true, prefix = "¥",
                         onSave = { v -> update { it.copy(price = v.toDoubleOrNull() ?: 0.0) } })
-                    DetailEditableRow("额外费用",
-                        value = if (cur.extraCost > 0) cur.extraCost.toString() else "",
-                        displayText = if (cur.extraCost > 0) money(cur.extraCost) else "",
-                        placeholder = "点击添加", numeric = true, prefix = "¥",
-                        onSave = { v -> update { it.copy(extraCost = v.toDoubleOrNull() ?: 0.0) } })
+                    run {
+                        val feeTotal = cur.extraFeeTotal(fees)
+                        val feeText = if (feeTotal != 0.0)
+                            "${signedMoney(feeTotal)}${if (fees.isNotEmpty()) " · ${fees.size} 笔" else ""}" else ""
+                        DetailEditableRow("额外费用",
+                            value = feeText, displayText = feeText,
+                            placeholder = "点击添加",
+                            onClickOverride = {
+                                if (draft != item) confirmSave()
+                                nav.navigate("itemExtraFees/$id")
+                            })
+                    }
                     DetailEditableRow(
                         "购买日期", if (cur.purchaseDate > 0) dateFmt.format(Date(cur.purchaseDate)) else "",
                         "点击添加", onClickOverride = { showDate = true }
@@ -279,10 +289,10 @@ fun ItemDetailScreen(vm: AppViewModel, nav: NavHostController, id: Long) {
                     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("计入日均成本", style = MaterialTheme.typography.bodyMedium)
-                            val daily = cur.dailyCost()
+                            val daily = cur.dailyCost(fees)
                             Text(
                                 if (cur.countInDailyCost && daily != null) "当前日均 ${money(daily)}/天"
-                                else "按持有天数摊销购买价与额外费用",
+                                else "按持有天数摊销购买价与计入的额外费用",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.outline
                             )

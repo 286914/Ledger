@@ -568,6 +568,31 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- 记物：物品与物品分类 ----------
     val itemCategories: StateFlow<List<ItemCategory>> = dao.itemCategories().stateIn(viewModelScope, eager, emptyList())
     val allItems: StateFlow<List<ItemEntity>> = dao.items().stateIn(viewModelScope, eager, emptyList())
+    val allItemExtraFees: StateFlow<List<ItemExtraFeeEntity>> =
+        dao.allItemExtraFees().stateIn(viewModelScope, eager, emptyList())
+
+    /** 物品 id -> 额外费用明细列表 */
+    val itemExtraFeeMap: StateFlow<Map<Long, List<ItemExtraFeeEntity>>> = allItemExtraFees
+        .map { list -> list.groupBy { it.itemId } }
+        .stateIn(viewModelScope, eager, emptyMap())
+
+    fun addItemExtraFee(fee: ItemExtraFeeEntity, onDone: (() -> Unit)? = null) =
+        viewModelScope.launch {
+            dao.addItemExtraFee(fee)
+            withContext(Dispatchers.Main) { onDone?.invoke() }
+        }
+
+    fun updateItemExtraFee(fee: ItemExtraFeeEntity, onDone: (() -> Unit)? = null) =
+        viewModelScope.launch {
+            dao.updateItemExtraFee(fee)
+            withContext(Dispatchers.Main) { onDone?.invoke() }
+        }
+
+    fun deleteItemExtraFee(fee: ItemExtraFeeEntity, onDone: (() -> Unit)? = null) =
+        viewModelScope.launch {
+            dao.deleteItemExtraFee(fee)
+            withContext(Dispatchers.Main) { onDone?.invoke() }
+        }
 
     /** 物品分类 id -> 分类 的索引 */
     val itemCategoryMap: StateFlow<Map<Long, ItemCategory>> = itemCategories.map { list ->
@@ -632,16 +657,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // 解除关联账单上的物品引用
         if (item.recordId != 0L) dao.recordById(item.recordId)?.let { dao.updateRecord(it.copy(itemId = 0)) }
         if (item.imagePath.isNotBlank()) runCatching { File(item.imagePath).delete() }
+        dao.deleteItemExtraFeesOf(item.id)
         dao.deleteItem(item)
         withContext(Dispatchers.Main) { onDone?.invoke() }
     }
 
-    /** 批量删除物品（含图片文件） */
+    /** 批量删除物品（含图片文件与额外费用） */
     fun deleteItems(list: List<ItemEntity>, onDone: (() -> Unit)? = null) = viewModelScope.launch {
         list.forEach {
             if (it.recordId != 0L) dao.recordById(it.recordId)?.let { r -> dao.updateRecord(r.copy(itemId = 0)) }
         }
         list.forEach { if (it.imagePath.isNotBlank()) runCatching { File(it.imagePath).delete() } }
+        list.forEach { dao.deleteItemExtraFeesOf(it.id) }
         dao.deleteItems(list)
         withContext(Dispatchers.Main) { onDone?.invoke() }
     }
@@ -1384,16 +1411,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 收集物品及主图（含 base64） */
-    private suspend fun collectItemBackups(includeImages: Boolean): List<CsvUtil.ItemBackup> =
-        dao.allItemsOnce().map { i ->
+    /** 收集物品及主图（含 base64）与额外费用明细 */
+    private suspend fun collectItemBackups(includeImages: Boolean): List<CsvUtil.ItemBackup> {
+        val feesByItem = dao.allItemExtraFeesOnce().groupBy { it.itemId }
+        return dao.allItemsOnce().map { i ->
+            val fees = feesByItem[i.id].orEmpty()
             if (includeImages && i.imagePath.isNotBlank()) {
                 val f = File(i.imagePath)
                 val bytes = if (f.exists()) runCatching { f.readBytes() }.getOrNull() else null
-                if (bytes != null) CsvUtil.ItemBackup(i, f.name, Base64.encodeToString(bytes, Base64.NO_WRAP))
-                else CsvUtil.ItemBackup(i)
-            } else CsvUtil.ItemBackup(i)
+                if (bytes != null) CsvUtil.ItemBackup(i, f.name, Base64.encodeToString(bytes, Base64.NO_WRAP), fees)
+                else CsvUtil.ItemBackup(i, extraFees = fees)
+            } else CsvUtil.ItemBackup(i, extraFees = fees)
         }
+    }
 
     /** 账单专用备份文本（含 BOM、账本、账单分类、账单，可带附件图片；不含任何记物数据）。 */
     suspend fun exportBillsCsv(includeAttachments: Boolean = false): String = withContext(Dispatchers.IO) {
@@ -1572,17 +1602,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // ---------- 记物范围 ----------
         if (wantItems) {
             if (replace) {
+                dao.clearItemExtraFees()
                 dao.clearItems()
                 dao.clearItemCategories()
                 if (backup.itemCategories.isNotEmpty()) dao.insertItemCategories(backup.itemCategories)
                 else DEFAULT_ITEM_CATEGORIES.forEach { c -> dao.addItemCategory(c.copy(id = 0)) }
                 val imgPaths = restoreItemImages(backup.items)
-                dao.insertItems(backup.items.map { b ->
+                val newIds = dao.insertItems(backup.items.map { b ->
                     b.item.copy(
                         imagePath = imgPaths[b.item.id] ?: "",
                         bookId = bookMap[b.item.bookId] ?: DEFAULT_BOOK_ID
                     )
                 })
+                val idMap = backup.items.map { it.item.id }.zip(newIds).toMap()
+                val fees = backup.items.flatMap { b ->
+                    b.extraFees.mapNotNull { f ->
+                        idMap[b.item.id]?.let { newId -> f.copy(id = 0, itemId = newId) }
+                    }
+                }
+                if (fees.isNotEmpty()) dao.insertItemExtraFees(fees)
                 resItemCats = backup.itemCategories.size
                 resItems = backup.items.size
             } else {
@@ -1608,14 +1646,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val itemsToInsert = backup.items.mapNotNull { b ->
                     val cat = if (b.item.categoryId == 0L) 0L else itemCatMap[b.item.categoryId]
                     if (b.item.categoryId != 0L && cat == null) return@mapNotNull null
-                    b.item.copy(
+                    b to b.item.copy(
                         id = 0,
                         categoryId = cat ?: 0L,
                         bookId = bookMap[b.item.bookId] ?: DEFAULT_BOOK_ID,
                         imagePath = itemImgPaths[b.item.id] ?: ""
                     )
                 }
-                dao.insertItems(itemsToInsert)
+                val newIds = dao.insertItems(itemsToInsert.map { it.second })
+                val fees = itemsToInsert.zip(newIds).flatMap { (pair, newId) ->
+                    pair.first.extraFees.map { it.copy(id = 0, itemId = newId) }
+                }
+                if (fees.isNotEmpty()) dao.insertItemExtraFees(fees)
                 resItemCats = itemCatMap.size
                 resItems = itemsToInsert.size
             }

@@ -835,6 +835,7 @@ class McpServer(
         val category = args.optString("category", "").trim()
         val keyword = args.optString("keyword", "").trim()
         val cats = dao.allItemCategoriesOnce()
+        val feesByItem = dao.allItemExtraFeesOnce().groupBy { it.itemId }
         val catIdsByName = cats.filter { it.name == category }.map { it.id }
         val items = dao.allItemsOnce()
             .filter { category.isBlank() || it.categoryId in catIdsByName }
@@ -849,7 +850,8 @@ class McpServer(
             val catName = cats.find { it.id == i.categoryId }?.name ?: "未分类"
             val priceText = if (i.price > 0) "¥${"%,.2f".format(Locale.CHINA, i.price)}" else "未填价格"
             val dateText = if (i.purchaseDate > 0) fmt.format(Date(i.purchaseDate)) else "无日期"
-            val daily = i.dailyCost()?.let { " 日均 ¥${"%,.2f".format(Locale.CHINA, it)}/天" } ?: ""
+            val daily = i.dailyCost(feesByItem[i.id].orEmpty())
+                ?.let { " 日均 ¥${"%,.2f".format(Locale.CHINA, it)}/天" } ?: ""
             val expiryText = if (i.validityType != ValidityType.NONE) {
                 val info = i.expiryInfo()
                 if (info.endDate > 0) "，${ValidityType.label(i.validityType)}至 ${fmt.format(Date(info.endDate))}（${info.label}）" else ""

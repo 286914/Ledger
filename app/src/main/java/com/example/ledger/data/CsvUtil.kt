@@ -48,8 +48,42 @@ object CsvUtil {
     data class ItemBackup(
         val item: ItemEntity,
         val imageFile: String = "",
-        val base64: String = ""
+        val base64: String = "",
+        val extraFees: List<ItemExtraFeeEntity> = emptyList()
     )
+
+    /** 额外费用明细序列化为 JSON 放在备份行末尾，兼容旧备份（无该列） */
+    private fun encodeExtraFees(fees: List<ItemExtraFeeEntity>): String {
+        if (fees.isEmpty()) return ""
+        val arr = org.json.JSONArray()
+        fees.forEach { f ->
+            arr.put(org.json.JSONObject()
+                .put("description", f.description)
+                .put("amount", f.amount)
+                .put("type", f.type)
+                .put("date", f.date)
+                .put("countInDailyCost", f.countInDailyCost))
+        }
+        return arr.toString()
+    }
+
+    private fun decodeExtraFees(raw: String?): List<ItemExtraFeeEntity> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                ItemExtraFeeEntity(
+                    itemId = 0L,
+                    description = o.optString("description", ""),
+                    amount = o.optDouble("amount", 0.0),
+                    type = o.optString("type", "其他").ifBlank { "其他" },
+                    date = o.optLong("date", 0L),
+                    countInDailyCost = o.optBoolean("countInDailyCost", true)
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
 
     data class BackupData(
         val categories: List<Category>,
@@ -134,7 +168,7 @@ object CsvUtil {
         }
         if (items.isNotEmpty()) {
             sb.append(SEC_ITEM).append('\n')
-            sb.append("id,name,categoryId,imageFile,imageBase64,price,purchaseDate,location,quantity,status,note,bookId,createdAt,shelfLifeDays,extraCost,countInDailyCost,remindEnabled,remindDaysBefore,recordId,validityType,validityAmount,validityUnit,fixedExpiryDate").append('\n')
+            sb.append("id,name,categoryId,imageFile,imageBase64,price,purchaseDate,location,quantity,status,note,bookId,createdAt,shelfLifeDays,extraCost,countInDailyCost,remindEnabled,remindDaysBefore,recordId,validityType,validityAmount,validityUnit,fixedExpiryDate,extraFees").append('\n')
             items.forEach { b ->
                 val i = b.item
                 sb.append(row(
@@ -145,7 +179,7 @@ object CsvUtil {
                     i.shelfLifeDays.toString(), trimAmount(i.extraCost),
                     i.countInDailyCost.toString(), i.remindEnabled.toString(), i.remindDaysBefore.toString(),
                     i.recordId.toString(), i.validityType.toString(), i.validityAmount.toString(),
-                    i.validityUnit.toString(), i.fixedExpiryDate.toString()
+                    i.validityUnit.toString(), i.fixedExpiryDate.toString(), encodeExtraFees(b.extraFees)
                 )).append('\n')
             }
         }
@@ -249,7 +283,7 @@ object CsvUtil {
             )).append('\n')
         }
         sb.append(SEC_ITEM).append('\n')
-        sb.append("id,name,categoryId,imageFile,imageBase64,price,purchaseDate,location,quantity,status,note,bookId,createdAt,shelfLifeDays,extraCost,countInDailyCost,remindEnabled,remindDaysBefore,recordId,validityType,validityAmount,validityUnit,fixedExpiryDate").append('\n')
+        sb.append("id,name,categoryId,imageFile,imageBase64,price,purchaseDate,location,quantity,status,note,bookId,createdAt,shelfLifeDays,extraCost,countInDailyCost,remindEnabled,remindDaysBefore,recordId,validityType,validityAmount,validityUnit,fixedExpiryDate,extraFees").append('\n')
         items.forEach { b ->
             val i = b.item
             sb.append(row(
@@ -260,7 +294,7 @@ object CsvUtil {
                 i.shelfLifeDays.toString(), trimAmount(i.extraCost),
                 i.countInDailyCost.toString(), i.remindEnabled.toString(), i.remindDaysBefore.toString(),
                 i.recordId.toString(), i.validityType.toString(), i.validityAmount.toString(),
-                i.validityUnit.toString(), i.fixedExpiryDate.toString()
+                i.validityUnit.toString(), i.fixedExpiryDate.toString(), encodeExtraFees(b.extraFees)
             )).append('\n')
         }
         return BOM + sb.toString()
@@ -539,7 +573,12 @@ object CsvUtil {
             val imageFile = c.getOrNull(3)?.trim().orEmpty()
                 .substringAfterLast('/').substringAfterLast('\\')
             val b64 = c.getOrNull(4)?.trim().orEmpty()
-            ItemBackup(item, if (imageFile == "." || imageFile == "..") "" else imageFile, b64)
+            ItemBackup(
+                item,
+                if (imageFile == "." || imageFile == "..") "" else imageFile,
+                b64,
+                decodeExtraFees(c.getOrNull(23))
+            )
         }.getOrNull()
     }
 

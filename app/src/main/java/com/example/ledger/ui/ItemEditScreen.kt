@@ -60,8 +60,7 @@ fun ItemEditScreen(vm: AppViewModel, nav: NavHostController, id: Long, fromRecor
     var status by remember { mutableIntStateOf(existing?.status ?: ItemStatus.IN_USE) }
     var note by remember { mutableStateOf(existing?.note ?: sourceRecord?.note ?: "") }
     var bookId by remember { mutableLongStateOf(existing?.bookId ?: sourceRecord?.bookId ?: vm.currentBookId.value) }
-    // v7 新字段
-    var extraCost by remember { mutableStateOf(existing?.extraCost?.takeIf { it > 0 }?.toString() ?: "") }
+    // v7 新字段（额外费用明细在物品详情页管理，这里仅保留旧字段值避免覆盖）
     var countInDailyCost by remember { mutableStateOf(existing?.countInDailyCost ?: false) }
     var remindEnabled by remember { mutableStateOf(existing?.remindEnabled ?: false) }
     var remindDaysBefore by remember { mutableIntStateOf(existing?.remindDaysBefore ?: -1) }
@@ -98,7 +97,6 @@ fun ItemEditScreen(vm: AppViewModel, nav: NavHostController, id: Long, fromRecor
     val catLabel = listOfNotNull(cat?.icon, cat?.name).joinToString(" ")
     val bookName = books.firstOrNull { it.id == bookId }?.name ?: "日常账本"
     val priceValue = price.toDoubleOrNull() ?: 0.0
-    val extraValue = extraCost.toDoubleOrNull() ?: 0.0
 
     Scaffold(topBar = {
         TopAppBar(
@@ -194,13 +192,12 @@ fun ItemEditScreen(vm: AppViewModel, nav: NavHostController, id: Long, fromRecor
             WhiteCard {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     SectionTitle("费用")
-                    InlineEditRow("额外费用",
-                        value = if (extraValue > 0) extraCost else "",
-                        displayText = if (extraValue > 0) money(extraValue) else "",
-                        placeholder = "点击添加", numeric = true, prefix = "¥",
-                        onSave = { extraCost = it })
+                    Text("额外费用可在物品详情页新增多条明细（说明、金额、类型、日期、是否计入日均成本）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.outline,
+                        modifier = Modifier.padding(vertical = 6.dp))
                     InlineSwitchRow("计入日均成本",
-                        subtitle = "按持有天数摊销购买价与额外费用",
+                        subtitle = "按持有天数摊销购买价与计入的额外费用",
                         checked = countInDailyCost,
                         onCheckedChange = { countInDailyCost = it })
                 }
@@ -282,7 +279,7 @@ fun ItemEditScreen(vm: AppViewModel, nav: NavHostController, id: Long, fromRecor
                         createdAt = existing?.createdAt ?: System.currentTimeMillis(),
                         // 保质期类型同步写 shelfLifeDays，兼容旧备份格式；保修/有效期至写 0
                         shelfLifeDays = if (validityType == ValidityType.SHELF_LIFE) validityAmount else 0,
-                        extraCost = extraCost.toDoubleOrNull() ?: 0.0,
+                        extraCost = existing?.extraCost ?: 0.0,
                         countInDailyCost = countInDailyCost,
                         remindEnabled = remindEnabled,
                         remindDaysBefore = remindDaysBefore,

@@ -485,15 +485,46 @@ fun ItemEntity.expiryInfo(soonDays: Int = 30, now: Long = System.currentTimeMill
     return ExpiryInfo(end, daysLeft, level, label)
 }
 
-/** 日均成本：计入开关开启、且有购买日期时，按已持有天数摊销（购买价 + 额外费用）；否则 null。
+/** 物品额外费用类型：支出增加物品成本，收入冲减物品成本 */
+object ItemExtraFeeTypes {
+    const val EXPENSE = "支出"
+    const val INCOME = "收入"
+    val TYPES = listOf(EXPENSE, INCOME)
+}
+
+/** 一条物品额外费用：与物品一对多，可分别设置是否计入日均成本。 */
+@Entity(tableName = "item_extra_fees", indices = [Index("itemId")])
+data class ItemExtraFeeEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val itemId: Long,
+    val description: String = "",
+    val amount: Double = 0.0,
+    val type: String = ItemExtraFeeTypes.EXPENSE,
+    val date: Long = 0L,
+    @ColumnInfo(defaultValue = "1") val countInDailyCost: Boolean = true
+) {
+    /** 对物品成本的净影响：支出为正、收入为负；旧版其他类型按支出处理 */
+    fun signedAmount(): Double = if (type == ItemExtraFeeTypes.INCOME) -amount else amount
+}
+
+/** 日均成本：计入开关开启、且有购买日期时，按已持有天数摊销（购买价 + 额外费用净额）；否则 null。
+ *  额外费用包含多条明细中勾选了「计入日均成本」的净额（支出减收入），并兼容旧版 items.extraCost 字段。
  *  持有天数从购买日期算到今天，最少按 1 天计，避免除零。 */
-fun ItemEntity.dailyCost(now: Long = System.currentTimeMillis()): Double? {
+fun ItemEntity.dailyCost(
+    extraFees: List<ItemExtraFeeEntity> = emptyList(),
+    now: Long = System.currentTimeMillis()
+): Double? {
     if (!countInDailyCost || purchaseDate <= 0) return null
-    val total = price + extraCost
+    val feesTotal = extraFees.filter { it.countInDailyCost }.sumOf { it.signedAmount() }
+    val total = price + extraCost + feesTotal
     if (total <= 0) return null
     val days = ((now - purchaseDate) / 86400000L).coerceAtLeast(1)
     return total / days
 }
+
+/** 物品的额外费用净额（支出减收入，兼容旧版 items.extraCost 字段） */
+fun ItemEntity.extraFeeTotal(extraFees: List<ItemExtraFeeEntity>): Double =
+    extraCost + extraFees.sumOf { it.signedAmount() }
 
 /** 一次导入的记录批次，用于「导入账单管理」按批次查看和删除已导入账单。 */
 @Entity(tableName = "import_batches")
@@ -668,6 +699,25 @@ interface LedgerDao {
     @Update suspend fun updateItems(list: List<ItemEntity>)
     @Delete suspend fun deleteItem(i: ItemEntity)
     @Delete suspend fun deleteItems(list: List<ItemEntity>)
+
+    // ---- 记物：物品额外费用（v14） ----
+    @Query("SELECT * FROM item_extra_fees WHERE itemId = :itemId ORDER BY date DESC, id DESC")
+    fun itemExtraFees(itemId: Long): Flow<List<ItemExtraFeeEntity>>
+
+    @Query("SELECT * FROM item_extra_fees ORDER BY id")
+    fun allItemExtraFees(): Flow<List<ItemExtraFeeEntity>>
+
+    @Query("SELECT * FROM item_extra_fees ORDER BY id")
+    suspend fun allItemExtraFeesOnce(): List<ItemExtraFeeEntity>
+
+    @Insert suspend fun addItemExtraFee(fee: ItemExtraFeeEntity): Long
+    @Update suspend fun updateItemExtraFee(fee: ItemExtraFeeEntity)
+    @Delete suspend fun deleteItemExtraFee(fee: ItemExtraFeeEntity)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertItemExtraFees(list: List<ItemExtraFeeEntity>)
+    @Query("DELETE FROM item_extra_fees WHERE itemId = :itemId")
+    suspend fun deleteItemExtraFeesOf(itemId: Long)
+    @Query("DELETE FROM item_extra_fees") suspend fun clearItemExtraFees()
 
     // ---- 记物：备份 / 恢复 ----
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -1086,11 +1136,34 @@ val MIGRATION_12_13 = object : Migration(12, 13) {
     }
 }
 
+/**
+ * v13 -> v14：物品额外费用由单个数字升级为一对多明细表，
+ * 旧 items.extraCost > 0 的记录自动转成一条「原有额外费用」明细并清零旧字段，避免重复计算。
+ */
+val MIGRATION_13_14 = object : Migration(13, 14) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `item_extra_fees` (" +
+                "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`itemId` INTEGER NOT NULL, `description` TEXT NOT NULL, `amount` REAL NOT NULL, " +
+                "`type` TEXT NOT NULL, `date` INTEGER NOT NULL, " +
+                "`countInDailyCost` INTEGER NOT NULL DEFAULT 1)"
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_item_extra_fees_itemId` ON `item_extra_fees` (`itemId`)")
+        db.execSQL(
+            "INSERT INTO `item_extra_fees` (`itemId`, `description`, `amount`, `type`, `date`, `countInDailyCost`) " +
+                "SELECT `id`, '原有额外费用', `extraCost`, '支出', `purchaseDate`, 1 " +
+                "FROM `items` WHERE `extraCost` > 0"
+        )
+        db.execSQL("UPDATE `items` SET `extraCost` = 0 WHERE `extraCost` > 0")
+    }
+}
+
 @Database(
     entities = [LedgerBook::class, Category::class, RecordEntity::class, Attachment::class, ImportBatch::class,
-        ItemCategory::class, ItemEntity::class, RecurringRule::class,
+        ItemCategory::class, ItemEntity::class, ItemExtraFeeEntity::class, RecurringRule::class,
         AccountEntity::class, TransferEntity::class, BalanceAdjustment::class],
-    version = 13,
+    version = 14,
     exportSchema = false
 )
 abstract class LedgerDatabase : RoomDatabase() {
@@ -1102,7 +1175,7 @@ abstract class LedgerDatabase : RoomDatabase() {
             Room.databaseBuilder(ctx.applicationContext, LedgerDatabase::class.java, "ledger.db")
                 .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
                     MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
-                    MIGRATION_11_12, MIGRATION_12_13)
+                    MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) {
                         super.onCreate(db)
