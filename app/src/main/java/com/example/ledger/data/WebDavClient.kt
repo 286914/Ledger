@@ -322,8 +322,12 @@ object WebDavClient {
                 val tag = parser.name.substringAfterLast(':')
                 if (tag.equals("href", ignoreCase = true)) {
                     val href = parser.nextText().orEmpty()
-                    val last = href.trim().substringAfterLast('/')
-                    if (last.endsWith(".csv", ignoreCase = true)) {
+                    val trimmed = href.trim()
+                    // 目录项的 href 以 / 结尾，substringAfterLast('/') 为空，天然被排除
+                    val last = trimmed.substringAfterLast('/')
+                    val isBackupFile = listOf(".csv", ".zip", ".json")
+                        .any { last.endsWith(it, ignoreCase = true) }
+                    if (isBackupFile) {
                         val decoded = runCatching { URLDecoder.decode(last, "UTF-8") }.getOrDefault(last)
                         names.add(decoded)
                     }
