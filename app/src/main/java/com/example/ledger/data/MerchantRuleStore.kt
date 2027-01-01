@@ -85,6 +85,9 @@ class MerchantRuleStore(context: Context) {
         cached = list
     }
 
+    /** 清空内存缓存（从应用设置备份恢复规则后调用，避免仍命中旧规则） */
+    fun invalidate() { cached = null }
+
     /** 新增或更新（同商家+同商品说明+同类型视为同一条，覆盖其分类、备注写法与匹配方式） */
     fun upsert(
         keyword: String,
