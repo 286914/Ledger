@@ -314,12 +314,31 @@ fun LedgerApp(vm: AppViewModel = viewModel()) {
                 composable("categories") { CategoryScreen(vm, nav) }
                 composable("attachmentManage") { AttachmentManageScreen(vm, nav) }
                 composable("bookManage") { BookManageScreen(vm, nav) }
-                composable("backup") { BackupScreen(vm, nav) }
-                composable("importExport") { ImportExportScreen(vm, nav) }
+                composable("dataBackup") { DataBackupScreen(nav) }
+                composable("fullBackup") {
+                    FullBackupScreen(vm, nav, onThemeRestored = { setTheme(it) })
+                }
+                composable("appSettingsBackup") {
+                    AppSettingsBackupScreen(vm, nav, onThemeRestored = { setTheme(it) })
+                }
+                composable("backup") { BackupScreen(nav) }
+                composable("localBackupBills") { LocalBackupKindScreen(vm, nav, 0) }
+                composable("localBackupItems") { LocalBackupKindScreen(vm, nav, 1) }
+                composable("importExport") { ImportExportScreen(nav) }
                 composable("exportBills") { ExportBillsScreen(vm, nav) }
                 composable("importBills") { ImportBillsScreen(vm, nav) }
+                composable("importItems") { ImportItemsScreen(vm, nav) }
+                composable("exportItems") { ExportItemsScreen(vm, nav) }
                 composable("importManage") { ImportManageScreen(vm, nav) }
                 composable("cloudSync") { CloudSyncScreen(vm, nav) }
+                composable("cloudSyncBills") { CloudSyncKindScreen(vm, nav, 0) }
+                composable("cloudSyncItems") { CloudSyncKindScreen(vm, nav, 1) }
+                composable("cloudSyncSettings") {
+                    CloudSyncSettingsScreen(vm, nav, onThemeRestored = { setTheme(it) })
+                }
+                composable("cloudSyncFull") {
+                    CloudSyncFullScreen(vm, nav, onThemeRestored = { setTheme(it) })
+                }
                 composable("webDavConfig") { WebDavConfigScreen(vm, nav) }
                 composable("aiSettings") { AISettingsScreen(vm, nav) }
                 composable("aiSettings/{tab}") { AISettingsScreen(vm, nav) }
