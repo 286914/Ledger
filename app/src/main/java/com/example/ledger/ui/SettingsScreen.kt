@@ -97,7 +97,7 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController, themeMode: Int) {
                     SettingItem(
                         icon = Icons.Filled.Tune,
                         title = "更多设置",
-                        subtitle = "金额颜色、显示选项、标签与周期记账",
+                        subtitle = "金额颜色、显示选项与周期记账",
                         onClick = { nav.navigate("moreSettings") }
                     )
                 }
@@ -146,15 +146,15 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController, themeMode: Int) {
                     )
                     HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                     SettingItem(
-                        icon = Icons.Filled.Image,
-                        title = "附件管理",
-                        onClick = { nav.navigate("attachmentManage") }
+                        icon = Icons.Filled.Label,
+                        title = "标签管理",
+                        onClick = { nav.navigate("tagManage") }
                     )
                     HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                     SettingItem(
-                        icon = Icons.Filled.FileDownload,
-                        title = "本地备份",
-                        onClick = { nav.navigate("backup") }
+                        icon = Icons.Filled.Image,
+                        title = "附件管理",
+                        onClick = { nav.navigate("attachmentManage") }
                     )
                     HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                     SettingItem(
@@ -164,9 +164,9 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController, themeMode: Int) {
                     )
                     HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                     SettingItem(
-                        icon = Icons.Filled.CloudSync,
-                        title = "云同步",
-                        onClick = { nav.navigate("cloudSync") }
+                        icon = Icons.Filled.SettingsBackupRestore,
+                        title = "数据备份",
+                        onClick = { nav.navigate("dataBackup") }
                     )
                 }
             }
@@ -268,13 +268,6 @@ fun MoreSettingsScreen(vm: AppViewModel, nav: NavHostController) {
                         title = "周期记账",
                         subtitle = "固定周期自动生成账单",
                         onClick = { nav.navigate("recurringRules") }
-                    )
-                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                    SettingItem(
-                        icon = Icons.Filled.Label,
-                        title = "标签管理",
-                        subtitle = "新增、重命名与删除账单标签",
-                        onClick = { nav.navigate("tagManage") }
                     )
                     HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                     val appPasswordEnabled by vm.appPasswordEnabled.collectAsState()
