@@ -428,6 +428,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         appPrefs.setAutoSyncItemsOnExit(v); _autoSyncItemsOnExit.value = v
     }
 
+    private val _autoSyncSettingsOnExit = MutableStateFlow(appPrefs.autoSyncSettingsOnExit())
+    val autoSyncSettingsOnExit: StateFlow<Boolean> = _autoSyncSettingsOnExit.asStateFlow()
+    fun setAutoSyncSettingsOnExit(v: Boolean) {
+        appPrefs.setAutoSyncSettingsOnExit(v); _autoSyncSettingsOnExit.value = v
+    }
+
     private val _dailySyncLimit = MutableStateFlow(appPrefs.dailySyncLimit())
     val dailySyncLimit: StateFlow<Int> = _dailySyncLimit.asStateFlow()
     fun setDailySyncLimit(v: Int) {
@@ -442,6 +448,36 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val expirySoonDays: StateFlow<Int> = _expirySoonDays.asStateFlow()
     fun setExpirySoonDays(v: Int) {
         appPrefs.setExpirySoonDays(v); _expirySoonDays.value = v
+    }
+
+    /** 从「应用设置备份」恢复后，把 SharedPreferences 的最新值同步到所有 StateFlow 与内存缓存 */
+    fun reloadAppSettings() {
+        merchantRules.invalidate()
+        _autoSaveScanAttachment.value = appPrefs.autoSaveScanAttachment()
+        _includeAttachmentsInBackup.value = appPrefs.includeAttachmentsInBackup()
+        _statRollUpToParent.value = appPrefs.statRollUpToParent()
+        _showBillTime.value = appPrefs.showBillTime()
+        _showNavLabels.value = appPrefs.showNavLabels()
+        _fontScaleLevel.value = appPrefs.fontScaleLevel()
+        _simpleCategoryLabels.value = appPrefs.simpleCategoryLabels()
+        _amountColorMode.value = appPrefs.amountColorMode()
+        _showCalendarLunar.value = appPrefs.showCalendarLunar()
+        _appPasswordEnabled.value = appPrefs.hasAppPassword()
+        _appPasswordLength.value = appPrefs.appPasswordLength()
+        _biometricEnabled.value = appPrefs.biometricEnabled() && appPrefs.hasAppPassword()
+        _autoLockDelayMinutes.value = appPrefs.autoLockDelayMinutes()
+        _monthlyBudget.value = appPrefs.monthlyBudget()
+        _tagHistory.value = appPrefs.tagHistory()
+        _autoSyncBillsOnChange.value = appPrefs.autoSyncBillsOnChange()
+        _autoSyncBillsOnExit.value = appPrefs.autoSyncBillsOnExit()
+        _autoSyncItemsOnChange.value = appPrefs.autoSyncItemsOnChange()
+        _autoSyncItemsOnExit.value = appPrefs.autoSyncItemsOnExit()
+        _autoSyncSettingsOnExit.value = appPrefs.autoSyncSettingsOnExit()
+        _dailySyncLimit.value = appPrefs.dailySyncLimit()
+        _todaySyncCount.value = appPrefs.todaySyncCount()
+        _expirySoonDays.value = appPrefs.expirySoonDays()
+        _webDavConfig.value = webDavStore.load()
+        _currentBookId.value = bookPrefs.getLong("current_book_id", DEFAULT_BOOK_ID)
     }
 
     // 到期提醒通知点击后要打开的物品 id（消费一次后清零）
@@ -516,6 +552,50 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun downloadFromCloud(c: WebDavConfig, fileName: String) =
         WebDavClient.download(c, fileName)
 
+    /** 上传全量备份 Zip 到云端 */
+    suspend fun uploadZipToCloud(c: WebDavConfig, fileName: String, bytes: ByteArray) =
+        WebDavClient.uploadBytes(c, fileName, bytes)
+
+    /** 下载云端全量备份 Zip */
+    suspend fun downloadZipFromCloud(c: WebDavConfig, fileName: String) =
+        WebDavClient.downloadBytes(c, fileName)
+
+    /** 应用设置云端同步固定文件名（每次覆盖同一份） */
+    private val appSettingsCloudFile = "ledger-app-settings-auto.json"
+
+    /** 手动上传应用设置到云端，并记住当前指纹，避免退出前重复自动备份 */
+    suspend fun uploadAppSettingsToCloud(c: WebDavConfig): String = withContext(Dispatchers.IO) {
+        val json = AppSettingsBackup.exportJson(getApplication())
+        WebDavClient.uploadBytes(c, appSettingsCloudFile, json.toByteArray(Charsets.UTF_8))
+        appPrefs.setLastSettingsSyncHash(AppSettingsBackup.fingerprint(getApplication()))
+        appSettingsCloudFile
+    }
+
+    /** 从云端恢复应用设置成功后调用，避免退出前再重复自动备份同一份设置 */
+    fun markAppSettingsSynced() {
+        appPrefs.setLastSettingsSyncHash(AppSettingsBackup.fingerprint(getApplication()))
+    }
+
+    /** 退出前自动备份应用设置：仅当设置相对上次云端同步有修改时上传 */
+    suspend fun performAutoSyncSettings(): Boolean = withContext(Dispatchers.IO) {
+        if (!autoSyncAllowed()) return@withContext false
+        val cfg = _webDavConfig.value
+        if (cfg.url.isBlank() || cfg.username.isBlank() || cfg.password.isBlank())
+            return@withContext false
+        val hash = AppSettingsBackup.fingerprint(getApplication())
+        if (hash == appPrefs.lastSettingsSyncHash()) return@withContext false
+        val ok = runCatching {
+            val json = AppSettingsBackup.exportJson(getApplication())
+            WebDavClient.uploadBytes(cfg, appSettingsCloudFile, json.toByteArray(Charsets.UTF_8))
+        }.isSuccess
+        if (ok) {
+            appPrefs.setLastSettingsSyncHash(hash)
+            appPrefs.recordAutoSync()
+            _todaySyncCount.value = appPrefs.todaySyncCount()
+        }
+        ok
+    }
+
     // ---------- 自动同步执行 ----------
     /** 自动同步固定文件名（每次覆盖同一份，不产生大量历史文件） */
     private fun autoFileName(scope: ImportScope) =
@@ -550,10 +630,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         ok
     }
 
-    /** 退出前自动同步（由 Activity.onStop 调用）：账单与记物各按自己的开关执行，关闭或未配置则静默跳过 */
+    /** 退出前自动同步（由 Activity.onStop 调用）：账单、记物与应用设置各按自己的开关执行，关闭或未配置则静默跳过 */
     fun syncOnExit() {
         if (_autoSyncBillsOnExit.value) viewModelScope.launch { performAutoSync(ImportScope.BILLS) }
         if (_autoSyncItemsOnExit.value) viewModelScope.launch { performAutoSync(ImportScope.ITEMS) }
+        if (_autoSyncSettingsOnExit.value) viewModelScope.launch { performAutoSyncSettings() }
     }
 
     /** 刷新今日同步次数（进入云同步页时调用，确保跨天后显示归零） */
@@ -1815,6 +1896,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** 导出为 Excel（xlsx）字节，导出全部账本账单。 */
     suspend fun exportUniversalExcel(): ByteArray = withContext(Dispatchers.IO) {
         UniversalCsv.serializeExcel(dao.allRecordsOnce(), dao.allCategoriesOnce(), dao.allAccountsOnce())
+    }
+
+    /** 按筛选条件导出账单：Excel 返回 xlsx 字节，CSV 返回简洁通用格式 UTF-8 BOM 文本；返回内容与命中笔数。 */
+    suspend fun exportFilteredBills(
+        filter: UniversalCsv.BillExportFilter,
+        excel: Boolean
+    ): Pair<ByteArray, Int> = withContext(Dispatchers.IO) {
+        val cats = dao.allCategoriesOnce()
+        val accs = dao.allAccountsOnce()
+        val recs = dao.allRecordsOnce().filter { filter.matches(it, cats) }
+        val bytes = if (excel) {
+            UniversalCsv.serializeExcel(recs, cats, accs)
+        } else {
+            UniversalCsv.serialize(recs, cats, UniversalCsv.ExportFormat.SIMPLE, accs)
+                .toByteArray(Charsets.UTF_8)
+        }
+        bytes to recs.size
     }
 
     /** 把备份里的附件 base64 还原成 App 内部图片文件并挂到恢复后的账单上 */
