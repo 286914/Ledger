@@ -128,6 +128,8 @@ object WebDavClient {
         name: String,
         headers: Map<String, String> = emptyMap(),
         bodyText: String? = null,
+        bodyBytes: ByteArray? = null,
+        contentType: String = "text/csv; charset=utf-8",
         dirOnly: Boolean = false
     ): RawResponse {
         val uri = runCatching { URI(c.url.trim()) }
@@ -146,7 +148,7 @@ object WebDavClient {
             else -> "$dir/${encodeName(name)}"
         }
 
-        val bodyBytes = bodyText?.toByteArray(Charsets.UTF_8)
+        val payload = bodyBytes ?: bodyText?.toByteArray(Charsets.UTF_8)
         var plain: Socket? = null
         var active: Socket? = null
         try {
@@ -172,13 +174,13 @@ object WebDavClient {
             sb.append("User-Agent: LedgerAndroid/1.0\r\n")
             sb.append("Connection: close\r\n")
             headers.forEach { (k, v) -> sb.append(k).append(": ").append(v).append("\r\n") }
-            if (bodyBytes != null) {
-                sb.append("Content-Type: text/csv; charset=utf-8\r\n")
-                sb.append("Content-Length: ").append(bodyBytes.size).append("\r\n")
+            if (payload != null) {
+                sb.append("Content-Type: ").append(contentType).append("\r\n")
+                sb.append("Content-Length: ").append(payload.size).append("\r\n")
             }
             sb.append("\r\n")
             out.write(sb.toString().toByteArray(Charsets.US_ASCII))
-            if (bodyBytes != null) out.write(bodyBytes)
+            if (payload != null) out.write(payload)
             out.flush()
 
             val input = BufferedInputStream(a.getInputStream())
@@ -263,12 +265,34 @@ object WebDavClient {
             }.fold(onSuccess = { Result.success(Unit) }, onFailure = { Result.failure(mapError(it)) })
         }
 
+    /** 上传二进制文件（如全量备份 Zip，PUT，覆盖同名文件） */
+    suspend fun uploadBytes(c: WebDavConfig, fileName: String, bytes: ByteArray) =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                ensureDir(c).getOrThrow()
+                checkCode(request(
+                    c, "PUT", fileName,
+                    bodyBytes = bytes,
+                    contentType = "application/zip"
+                ).code)
+            }.fold(onSuccess = { Result.success(Unit) }, onFailure = { Result.failure(mapError(it)) })
+        }
+
     /** 下载 CSV 文本（GET） */
     suspend fun download(c: WebDavConfig, fileName: String) = withContext(Dispatchers.IO) {
         runCatching {
             val r = request(c, "GET", fileName)
             checkCode(r.code)
             String(r.body, Charsets.UTF_8)
+        }.fold(onSuccess = { Result.success(it) }, onFailure = { Result.failure(mapError(it)) })
+    }
+
+    /** 下载二进制文件（如全量备份 Zip，GET） */
+    suspend fun downloadBytes(c: WebDavConfig, fileName: String) = withContext(Dispatchers.IO) {
+        runCatching {
+            val r = request(c, "GET", fileName)
+            checkCode(r.code)
+            r.body
         }.fold(onSuccess = { Result.success(it) }, onFailure = { Result.failure(mapError(it)) })
     }
 
