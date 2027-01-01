@@ -215,7 +215,7 @@ private fun CategoryTile(
         }
         Spacer(Modifier.height(4.dp))
         Text(
-            name,
+            shortCategoryName(name),
             style = MaterialTheme.typography.labelMedium,
             fontSize = 11.sp,
             maxLines = 1,
