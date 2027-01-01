@@ -158,6 +158,14 @@ class AppPrefs(context: Context) {
         else sp.getBoolean(KEY_AUTO_SYNC_ITEMS_LEGACY, false)
     fun setAutoSyncItemsOnExit(v: Boolean) = sp.edit().putBoolean(KEY_AUTO_SYNC_ITEMS_EXIT, v).apply()
 
+    /** 退出 App 前：应用设置有修改时自动备份到云端 */
+    fun autoSyncSettingsOnExit(): Boolean = sp.getBoolean(KEY_AUTO_SYNC_SETTINGS_EXIT, false)
+    fun setAutoSyncSettingsOnExit(v: Boolean) = sp.edit().putBoolean(KEY_AUTO_SYNC_SETTINGS_EXIT, v).apply()
+
+    /** 最近一次成功上传到云端的应用设置指纹（用于判断是否有修改） */
+    fun lastSettingsSyncHash(): String = sp.getString(KEY_LAST_SETTINGS_SYNC_HASH, "") ?: ""
+    fun setLastSettingsSyncHash(hash: String) = sp.edit().putString(KEY_LAST_SETTINGS_SYNC_HASH, hash).apply()
+
     /** 每日同步次数上限（仅计自动同步），0 = 无限制 */
     fun dailySyncLimit(): Int = sp.getInt(KEY_DAILY_SYNC_LIMIT, 0)
     fun setDailySyncLimit(v: Int) = sp.edit().putInt(KEY_DAILY_SYNC_LIMIT, v).apply()
@@ -225,6 +233,8 @@ class AppPrefs(context: Context) {
         // 旧版键（仅用于读取兼容）
         private const val KEY_AUTO_SYNC_BILLS_LEGACY = "auto_sync_bills_on_change"
         private const val KEY_AUTO_SYNC_ITEMS_LEGACY = "auto_sync_items_on_exit"
+        private const val KEY_AUTO_SYNC_SETTINGS_EXIT = "auto_sync_settings_on_exit"
+        private const val KEY_LAST_SETTINGS_SYNC_HASH = "last_settings_sync_hash"
         private const val KEY_DAILY_SYNC_LIMIT = "daily_sync_limit"
         private const val KEY_SYNC_DATE = "sync_count_date"
         private const val KEY_SYNC_COUNT = "sync_count_today"
