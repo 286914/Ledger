@@ -29,9 +29,67 @@ import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.*
 
+/** 本地备份入口：账单备份 / 记物备份，各自跳转到对应备份页 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BackupScreen(vm: AppViewModel, nav: NavHostController) {
+fun BackupScreen(nav: NavHostController) {
+    Scaffold(topBar = {
+        TopAppBar(
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+            title = { Text("本地备份") },
+            navigationIcon = {
+                IconButton(onClick = { nav.popBackStack() }) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
+                }
+            }
+        )
+    }) { pad ->
+        Column(
+            Modifier.padding(pad).padding(horizontal = 16.dp, vertical = 12.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                "账单与记物分开备份，选择对应类型进入导出或恢复。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.outline
+            )
+            BackupCard(
+                icon = Icons.Filled.Payments,
+                title = "账单备份",
+                desc = "导出或导入账单专用 CSV 备份，可选包含附件图片",
+                enabled = true,
+                onClick = { nav.navigate("localBackupBills") }
+            )
+            BackupCard(
+                icon = Icons.Filled.Inventory2,
+                title = "记物备份",
+                desc = "导出或导入记物专用 CSV 备份，可选包含物品主图",
+                enabled = true,
+                onClick = { nav.navigate("localBackupItems") }
+            )
+            BackupCard(
+                icon = Icons.Filled.SettingsBackupRestore,
+                title = "应用设置备份",
+                desc = "保存 AI 密钥、自动分类匹配规则及各项应用偏好",
+                enabled = true,
+                onClick = { nav.navigate("appSettingsBackup") }
+            )
+            BackupCard(
+                icon = Icons.Filled.Archive,
+                title = "全量备份",
+                desc = "记物、账单与应用设置打包成 Zip，可选是否含图片，并支持云端上传",
+                enabled = true,
+                onClick = { nav.navigate("fullBackup") }
+            )
+        }
+    }
+}
+
+/** 账单 / 记物本地备份详情：固定一种类型，提供导出与导入 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LocalBackupKindScreen(vm: AppViewModel, nav: NavHostController, kind: Int) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
@@ -40,8 +98,6 @@ fun BackupScreen(vm: AppViewModel, nav: NavHostController) {
     var showReplaceConfirm by remember { mutableStateOf(false) }
     val includeAttachments by vm.includeAttachmentsInBackup.collectAsState()
 
-    // 备份类型：账单 / 记物，二者完全独立
-    var kind by remember { mutableIntStateOf(0) } // 0=账单 1=记物
     val scopeOfKind = if (kind == 0) ImportScope.BILLS else ImportScope.ITEMS
     val scopeLabel = if (kind == 0) "账单" else "记物"
 
@@ -58,7 +114,8 @@ fun BackupScreen(vm: AppViewModel, nav: NavHostController) {
             busy = true
             resultText = null
             val ok = runCatching {
-                val csv = if (kind == 0) vm.exportBillsCsv(includeAttachments) else vm.exportItemsCsv()
+                val csv = if (kind == 0) vm.exportBillsCsv(includeAttachments)
+                else vm.exportItemsCsv(includeAttachments)
                 withContext(Dispatchers.IO) {
                     context.contentResolver.openOutputStream(uri)?.use { out ->
                         out.write(csv.toByteArray(Charsets.UTF_8))
@@ -84,7 +141,12 @@ fun BackupScreen(vm: AppViewModel, nav: NavHostController) {
                 }.getOrNull()
             }
             busy = false
-            handlePickedText(text, { pendingText = it }, { resultText = it })
+            handlePickedBackup(
+                text,
+                if (kind == 0) CsvUtil.BackupKind.BILLS else CsvUtil.BackupKind.ITEMS,
+                { pendingText = it },
+                { resultText = it }
+            )
         }
     }
 
@@ -117,7 +179,7 @@ fun BackupScreen(vm: AppViewModel, nav: NavHostController) {
     Scaffold(topBar = {
         TopAppBar(
             colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-            title = { Text("本地备份") },
+            title = { Text("${scopeLabel}备份") },
             navigationIcon = {
                 IconButton(onClick = { nav.popBackStack() }) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
@@ -131,33 +193,16 @@ fun BackupScreen(vm: AppViewModel, nav: NavHostController) {
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                "账单与记物分开备份，各自独立的 CSV 文件，互不影响。换机或误删后可对应恢复。",
+                "此处导出或导入${scopeLabel}专用 CSV 备份，${scopeLabel}与另一类数据互不混用。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.outline
             )
 
-            // 类型切换
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                SegmentedButton(
-                    selected = kind == 0,
-                    onClick = { kind = 0; resultText = null },
-                    shape = SegmentedButtonDefaults.itemShape(0, 2),
-                    icon = { Icon(Icons.Filled.Payments, null, Modifier.size(18.dp)) }
-                ) { Text("账单") }
-                SegmentedButton(
-                    selected = kind == 1,
-                    onClick = { kind = 1; resultText = null },
-                    shape = SegmentedButtonDefaults.itemShape(1, 2),
-                    icon = { Icon(Icons.Filled.Inventory2, null, Modifier.size(18.dp)) }
-                ) { Text("记物") }
-            }
-
-            if (kind == 0) {
-                AttachmentSwitchCard(
-                    checked = includeAttachments,
-                    onCheckedChange = { vm.setIncludeAttachmentsInBackup(it) }
-                )
-            }
+            AttachmentSwitchCard(
+                checked = includeAttachments,
+                onCheckedChange = { vm.setIncludeAttachmentsInBackup(it) },
+                title = if (kind == 0) "备份包含附件图片" else "备份包含物品主图"
+            )
 
             BackupCard(
                 icon = Icons.Filled.UploadFile,
@@ -165,7 +210,8 @@ fun BackupScreen(vm: AppViewModel, nav: NavHostController) {
                 desc = when {
                     kind == 0 && includeAttachments -> "把所有账单、分类和附件图片保存到一个 CSV 文件"
                     kind == 0 -> "把所有账单、分类保存到一个 CSV 文件（不含图片）"
-                    else -> "把所有物品、物品分类和主图保存到一个 CSV 文件"
+                    includeAttachments -> "把所有物品、物品分类和主图保存到一个 CSV 文件"
+                    else -> "把所有物品、物品分类保存到一个 CSV 文件（不含主图）"
                 },
                 enabled = !busy,
                 onClick = { exportLauncher.launch(fileName) }
@@ -224,6 +270,25 @@ fun handlePickedText(
         onError("❌ 文件为空或无法读取")
     } else if (CsvUtil.detectKind(text) == CsvUtil.BackupKind.UNKNOWN) {
         onError("❌ 不是记账本备份文件（缺少文件头）")
+    } else {
+        onValid(text)
+    }
+}
+
+/** 校验备份文件类型是否与目标页面一致，避免账单/记物备份混用。 */
+fun handlePickedBackup(
+    text: String?,
+    expected: CsvUtil.BackupKind,
+    onValid: (String) -> Unit,
+    onError: (String) -> Unit
+) {
+    val label = if (expected == CsvUtil.BackupKind.BILLS) "账单" else "记物"
+    if (text.isNullOrBlank()) {
+        onError("❌ 文件为空或无法读取")
+    } else if (CsvUtil.detectKind(text) == CsvUtil.BackupKind.UNKNOWN) {
+        onError("❌ 不是记账本备份文件（缺少文件头）")
+    } else if (CsvUtil.detectKind(text) != expected) {
+        onError("❌ 这不是${label}备份文件，请选择对应的${label}备份导入")
     } else {
         onValid(text)
     }
