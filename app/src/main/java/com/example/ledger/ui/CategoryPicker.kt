@@ -20,6 +20,15 @@ import androidx.compose.ui.unit.sp
 import com.example.ledger.data.Category
 
 /**
+ * 分类格子名称省略：超过 5 个字时，从第 5 个字起用一个省略号表示（保留前 4 字 + "…"）。
+ * 按 Unicode 码点计数，避免 emoji 被从代理对中间截断。
+ */
+internal fun shortCategoryName(name: String): String {
+    val cps = name.codePoints().toArray()
+    return if (cps.size > 5) String(cps, 0, 4) + "…" else name
+}
+
+/**
  * 二级分类选择器：上方圆形图标为一级分类，下方横排 Chip 为该一级分类的二级分类。
  * 一级分类本身仍可直接选中（不强制选子分类），保证旧账单与手动记账兼容。
  * 记账页与 AI 识别草稿页共用。
@@ -74,7 +83,7 @@ fun CategoryPicker(
                     )
                 }
                 Spacer(Modifier.height(4.dp))
-                Text(c.name, style = MaterialTheme.typography.labelMedium,
+                Text(shortCategoryName(c.name), style = MaterialTheme.typography.labelMedium,
                     maxLines = 1,
                     color = if (selected == c.id) MaterialTheme.colorScheme.primary
                     else MaterialTheme.colorScheme.onSurface)
@@ -97,7 +106,7 @@ fun CategoryPicker(
                 FilterChip(
                     selected = selected == c.id,
                     onClick = { onSelect(c.id) },
-                    label = { Text("${c.icon} ${c.name}") }
+                    label = { Text("${c.icon} ${shortCategoryName(c.name)}") }
                 )
             }
         }
@@ -390,7 +399,7 @@ private fun PickerTile(
         }
         Spacer(Modifier.height(3.dp))
         Text(
-            name,
+            shortCategoryName(name),
             style = MaterialTheme.typography.labelMedium,
             fontSize = 11.sp,
             maxLines = 1,
