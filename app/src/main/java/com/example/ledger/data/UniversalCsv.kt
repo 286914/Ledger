@@ -42,6 +42,49 @@ object UniversalCsv {
 
     enum class ExportFormat { QIANJI, SIMPLE, EXCEL }
 
+    /**
+     * 账单导出筛选条件；集合为空表示「全部」（不限制）。
+     * @param fromDayMillis 起始日期的本地 00:00 毫秒（含当天）
+     * @param toDayMillis 结束日期的本地 00:00 毫秒（含当天全天）
+     * @param types 0=支出 1=收入
+     * @param accountIds 账户 id 集合，0 表示「未指定账户」
+     * @param tags 含任一所选标签即命中
+     * @param categoryIds 选中一级分类时自动包含其下的二级分类
+     */
+    data class BillExportFilter(
+        val fromDayMillis: Long? = null,
+        val toDayMillis: Long? = null,
+        val types: Set<Int> = emptySet(),
+        val bookIds: Set<Long> = emptySet(),
+        val accountIds: Set<Long> = emptySet(),
+        val tags: Set<String> = emptySet(),
+        val categoryIds: Set<Long> = emptySet()
+    ) {
+        fun matches(r: RecordEntity, categories: List<Category>): Boolean {
+            if (fromDayMillis != null && r.timestamp < fromDayMillis) return false
+            if (toDayMillis != null) {
+                val zone = java.time.ZoneId.systemDefault()
+                val nextDayStart = java.time.Instant.ofEpochMilli(toDayMillis)
+                    .atZone(zone).toLocalDate().plusDays(1)
+                    .atStartOfDay(zone).toInstant().toEpochMilli()
+                if (r.timestamp >= nextDayStart) return false
+            }
+            if (types.isNotEmpty() && r.type !in types) return false
+            if (bookIds.isNotEmpty() && r.bookId !in bookIds) return false
+            if (accountIds.isNotEmpty() && r.accountId !in accountIds) return false
+            if (tags.isNotEmpty() && r.tagList().none { it in tags }) return false
+            if (categoryIds.isNotEmpty()) {
+                val accepted = HashSet(categoryIds)
+                val catMap = categories.associateBy { it.id }
+                categoryIds.forEach { id ->
+                    catMap.values.filter { it.parentId == id }.forEach { accepted.add(it.id) }
+                }
+                if (r.categoryId !in accepted) return false
+            }
+            return true
+        }
+    }
+
     // ---------- 表头别名（顺序：精确优先，长词优先） ----------
     private val TIME_ALIAS = arrayOf(
         "交易时间", "消费时间", "记账时间", "交易日期", "消费日期", "日期时间",
