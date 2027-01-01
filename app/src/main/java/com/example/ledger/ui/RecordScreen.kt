@@ -657,7 +657,8 @@ private fun EditorCategoryTile(
             }
         }
         Spacer(Modifier.height(4.dp))
-        Text(name, style = MaterialTheme.typography.labelMedium, fontSize = 11.sp, maxLines = 1,
+        Text(shortCategoryName(name), style = MaterialTheme.typography.labelMedium,
+            fontSize = 11.sp, maxLines = 1,
             color = if (selected) LedgerGreen else MaterialTheme.colorScheme.onSurface)
     }
 }
